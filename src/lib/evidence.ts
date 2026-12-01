@@ -57,7 +57,7 @@ function escapeRegExp(text: string): string {
     return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function inside(root: string, target: string): boolean {
+export function inside(root: string, target: string): boolean {
     const relative = path.relative(root, target)
     return relative === '' || (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative))
 }

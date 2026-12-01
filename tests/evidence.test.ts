@@ -94,3 +94,13 @@ describe('verifyEvidence', () => {
         }
     })
 })
+
+describe('inside', () => {
+    it('is true for the root and a child, false for a sibling or a parent', async () => {
+        const { inside } = await import('../src/lib/evidence.js')
+        expect(inside('/a/b', '/a/b')).toBe(true)
+        expect(inside('/a/b', '/a/b/c')).toBe(true)
+        expect(inside('/a/b', '/a/bc')).toBe(false)
+        expect(inside('/a/b', '/a')).toBe(false)
+    })
+})
