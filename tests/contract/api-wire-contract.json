@@ -569,6 +569,18 @@
           "nullable": true,
           "item": null
         },
+        "evidence": {
+          "required": false,
+          "kind": "list",
+          "nullable": true,
+          "item": "CodeEvidence"
+        },
+        "field_owners": {
+          "required": false,
+          "kind": "map",
+          "nullable": true,
+          "item": null
+        },
         "id": {
           "required": true,
           "kind": "scalar",
@@ -635,6 +647,24 @@
           "nullable": true,
           "item": null
         },
+        "scan_confidence": {
+          "required": false,
+          "kind": "scalar",
+          "nullable": true,
+          "item": null
+        },
+        "scan_keys": {
+          "required": false,
+          "kind": "list",
+          "nullable": true,
+          "item": null
+        },
+        "scan_presence": {
+          "required": false,
+          "kind": "scalar",
+          "nullable": true,
+          "item": null
+        },
         "source_ids": {
           "required": false,
           "kind": "list",
@@ -662,6 +692,18 @@
         "nested in architecture_json.connections"
       ],
       "fields": {
+        "evidence": {
+          "required": false,
+          "kind": "list",
+          "nullable": true,
+          "item": "CodeEvidence"
+        },
+        "field_owners": {
+          "required": false,
+          "kind": "map",
+          "nullable": true,
+          "item": null
+        },
         "id": {
           "required": false,
           "kind": "scalar",
@@ -693,6 +735,24 @@
           "item": "EdgePolicies"
         },
         "protocol": {
+          "required": false,
+          "kind": "scalar",
+          "nullable": true,
+          "item": null
+        },
+        "scan_confidence": {
+          "required": false,
+          "kind": "scalar",
+          "nullable": true,
+          "item": null
+        },
+        "scan_keys": {
+          "required": false,
+          "kind": "list",
+          "nullable": true,
+          "item": null
+        },
+        "scan_presence": {
           "required": false,
           "kind": "scalar",
           "nullable": true,

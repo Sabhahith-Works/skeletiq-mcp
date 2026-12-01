@@ -48,6 +48,35 @@ export const ProjectListSchema = z.looseObject({
 
 // ─── Architectures ───────────────────────────────────────────────────
 
+/**
+ * Where a code import found a part: a repo-relative path, whether the citation held, and the cited
+ * line range. No quote and no hash travel.
+ */
+const ScanEvidenceSchema = z.looseObject({
+    path: z.string(),
+    status: z.string(),
+    reason: z.string().nullish(),
+    start_line: z.number().nullish(),
+    end_line: z.number().nullish(),
+})
+
+/**
+ * Fields set from a code import, on components and connections alike. Absent on every part that was
+ * generated or drawn. Vocabularies are left as strings: a value this package has not seen is still shown.
+ */
+const importFields = {
+    /** The citations behind the part. */
+    evidence: z.array(ScanEvidenceSchema).nullish(),
+    /** How the fact was established: `declared` | `anchored` | `proposed` | `observed`. */
+    scan_confidence: z.string().nullish(),
+    /** Who last set each owned field (`name`, `technology`, …): `scan` | `person`. */
+    field_owners: z.record(z.string(), z.string()).nullish(),
+    /** The scan keys (`<repo key>#<unit key>`) the part was built from. */
+    scan_keys: z.array(z.string()).nullish(),
+    /** `not_found` when a scan did not find the part. */
+    scan_presence: z.string().nullish(),
+}
+
 export const ComponentSchema = z.looseObject({
     id: z.string(),
     name: z.string(),
@@ -76,6 +105,7 @@ export const ComponentSchema = z.looseObject({
      * Left as a string: a value this package has not seen is still shown.
      */
     lifecycle: z.string().nullish(),
+    ...importFields,
 })
 export type Component = z.infer<typeof ComponentSchema>
 
@@ -90,6 +120,7 @@ export const ConnectionSchema = z.looseObject({
     policies: z.record(z.string(), z.unknown()).nullish(),
     /** `realized` on an edge the platform added. */
     platform_origin: z.string().nullish(),
+    ...importFields,
 })
 export type Connection = z.infer<typeof ConnectionSchema>
 
