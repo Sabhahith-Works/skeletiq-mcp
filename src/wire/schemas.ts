@@ -670,6 +670,23 @@ export const UnknownIdSchema = z.looseObject({
     suggestions: z.array(ComponentRefSchema).optional(),
 })
 
+/** Who put an extra in a drift report: the agent itself, or the local scan. Absent from older servers. */
+const FoundByEnum = z.enum(['agent', 'scan'])
+
+/** Why a scan sent no part as no longer found: it stopped early, or some files could not be read. */
+const ScanWithheldEnum = z.enum(['cut_short', 'unread_files'])
+
+/** What the local scan found, beside the agent's own report and never merged into it. */
+const DriftScanSchema = z.looseObject({
+    commit: z.string().nullable().optional(),
+    /** Parts still to build that the scan found in the code. */
+    found_new: z.array(ComponentRefSchema).optional(),
+    /** Already-running parts the scan no longer found. */
+    not_found_existing: z.array(ComponentRefSchema).optional(),
+    /** Set when no part was judged no longer found, and why. */
+    withheld: ScanWithheldEnum.nullable().optional(),
+})
+
 export const DriftSchema = z.looseObject({
     architecture_id: z.string(),
     version: z.number(),
@@ -679,8 +696,10 @@ export const DriftSchema = z.looseObject({
     partial: z.array(ComponentRefSchema),
     elsewhere: z.array(ComponentRefSchema),
     unknown_ids: z.array(UnknownIdSchema),
-    extra_components: z.array(z.looseObject({ name: z.string() })),
-    extra_connections: z.array(z.looseObject({ source: z.string(), target: z.string() })),
+    extra_components: z.array(z.looseObject({ name: z.string(), found_by: FoundByEnum.optional() })),
+    extra_connections: z.array(
+        z.looseObject({ source: z.string(), target: z.string(), found_by: FoundByEnum.optional() }),
+    ),
     counts: z.record(z.string(), z.number()),
     release: ReleaseFactsSchema,
     /** True when the server read the evidence the connector checked. Absent from older servers. */
@@ -691,6 +710,8 @@ export const DriftSchema = z.looseObject({
     fitness_unverified: z.array(z.string()).optional(),
     fitness_unknown: z.array(z.string()).optional(),
     schema_version: z.number().optional(),
+    /** What the local scan found, when one was sent. Null without one; absent from older servers. */
+    scan: DriftScanSchema.nullable().optional(),
 })
 
 /** A decision change request: what the agent asked for, and where a person's answer stands. */

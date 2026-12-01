@@ -8,6 +8,7 @@ import path from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { DriftSchema } from '../src/wire/schemas.js'
 import { PROJECT_ID, baseRoutes, driftRoute, fakeApi, startHarness, type Harness } from './harness.js'
 
 let harness: Harness | undefined
@@ -326,5 +327,35 @@ describe('local evidence', () => {
         expect(result.isError).toBe(true)
         expect(joined(result)).toContain('repo_root /nonexistent/skeletiq-root cannot be read')
         expect(api.calls.some((entry) => entry.url.includes('drift-check'))).toBe(false)
+    })
+})
+
+describe('the scan block on the wire', () => {
+    const base = driftRoute({}).body as Record<string, unknown>
+    const ref = { id: 'cache', name: 'Hot Links Cache', type: 'cache' }
+
+    it('reads a server that predates the scan block, and one that sends it as null', () => {
+        expect(DriftSchema.safeParse(base).success).toBe(true)
+        expect(DriftSchema.parse({ ...base, scan: null }).scan).toBeNull()
+    })
+
+    it('reads what the scan found beside the report, with why nothing was judged gone', () => {
+        const parsed = DriftSchema.parse({
+            ...base,
+            extra_components: [{ name: 'Rate Limiter', found_by: 'scan' }],
+            extra_connections: [{ source: 'api', target: 'Rate Limiter', found_by: 'agent' }],
+            scan: { commit: 'abc123', found_new: [ref], not_found_existing: [], withheld: 'cut_short' },
+        })
+        expect(parsed.scan?.found_new).toEqual([ref])
+        expect(parsed.scan?.withheld).toBe('cut_short')
+        expect(parsed.extra_components[0]?.found_by).toBe('scan')
+        expect(parsed.extra_connections[0]?.found_by).toBe('agent')
+    })
+
+    it('accepts both causes for withholding gone parts, and refuses any other', () => {
+        for (const withheld of ['cut_short', 'unread_files', null]) {
+            expect(DriftSchema.safeParse({ ...base, scan: { withheld } }).success).toBe(true)
+        }
+        expect(DriftSchema.safeParse({ ...base, scan: { withheld: 'timed_out' } }).success).toBe(false)
     })
 })

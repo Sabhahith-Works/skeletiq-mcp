@@ -1398,6 +1398,12 @@
           "nullable": false,
           "item": "ReleaseFactsResponse"
         },
+        "scan": {
+          "required": false,
+          "kind": "object",
+          "nullable": true,
+          "item": "DriftScanResponse"
+        },
         "schema_version": {
           "required": false,
           "kind": "scalar",
