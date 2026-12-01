@@ -1,0 +1,9 @@
+openapi: 3.0.3
+info:
+  title: Orders API
+  version: 1.2.0
+servers:
+  - url: https://api.example.com/v1
+paths:
+  /orders: {}
+  /orders/{id}: {}

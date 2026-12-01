@@ -1,0 +1,12 @@
+services:
+  api:
+    build: ./services/api
+    depends_on:
+      - db
+    environment:
+      DATABASE_URL: postgres://db:5432/app
+  web:
+    build:
+      context: ./services/web
+  db:
+    image: postgres:16
