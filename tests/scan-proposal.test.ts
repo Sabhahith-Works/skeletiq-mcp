@@ -1,0 +1,433 @@
+/**
+ * Building a proposal, showing it as a dry run, and sending it only once the same payload is confirmed.
+ *
+ * The scan itself is replaced by a fact sheet each test builds, so these tests exercise the proposal
+ * and the send, not the readers.
+ */
+
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const held = vi.hoisted(() => ({ sheet: null as unknown }))
+vi.mock('../src/scan/scan.js', () => ({ scanRepo: async () => held.sheet }))
+
+import { SkeletiqClient } from '../src/http/client.js'
+import { DesignResolver } from '../src/lib/resolve.js'
+import { LOCKFILE_PATH, readLockfile, writeLockfile } from '../src/scan/lockfile.js'
+import { buildProposal } from '../src/scan/proposal.js'
+import { CUT_SHORT_LINE, runProposeImport, type ProposeInput } from '../src/scan/run.js'
+import type { FactSheet, ScanSignal, ScanUnit } from '../src/scan/types.js'
+import { PROJECT_ID, TEST_CONFIG, fakeApi, type Route } from './harness.js'
+
+let root: string
+let previousFetch: typeof fetch
+beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), 'scan-proposal-'))
+    previousFetch = globalThis.fetch
+})
+afterEach(async () => {
+    globalThis.fetch = previousFetch
+    await rm(root, { recursive: true, force: true })
+})
+
+function unit(name: string, over: Partial<ScanUnit> = {}): ScanUnit {
+    return {
+        key: `compose:${name}`,
+        canonical_key: `compose:${name}`,
+        identity: 'strong',
+        kind: 'service',
+        name,
+        technology: null,
+        state: 'observed',
+        source: 'compose',
+        evidence: [{ path: 'docker-compose.yml', start_line: 1, end_line: 2 }],
+        ...over,
+    }
+}
+
+function signal(from: string, name: string): ScanSignal {
+    return {
+        key: `signal:compose:${from}:${name}`,
+        from: `compose:${from}`,
+        kind: 'env_host',
+        name,
+        hint: null,
+        evidence: [{ path: 'docker-compose.yml', start_line: 1, end_line: 1 }],
+    }
+}
+
+function sheet(over: Partial<FactSheet> = {}): FactSheet {
+    return {
+        schema_version: 1,
+        repo: { key: 'acme/shop', key_source: 'remote', name: 'shop', commit: 'abc123', branch: 'main', scope_path: null },
+        units: [unit('api'), unit('db', { kind: 'database' })],
+        connections: [],
+        signals: [signal('api', 'DB_HOST'), signal('api', 'CACHE_HOST'), signal('api', 'QUEUE_HOST')],
+        env_names: ['DB_HOST'],
+        api_specs: [],
+        skipped: [],
+        skipped_counts: {},
+        truncated: false,
+        ...over,
+    }
+}
+
+const FILED = {
+    id: 'p-new',
+    kind: 'proposal',
+    status: 'pending',
+    replaced: false,
+    review_url: 'https://app.test.invalid/import/p-new',
+    counts: { components: 2 },
+    expires_at: null,
+}
+
+function setup(routes: Route[], fact: FactSheet = sheet()) {
+    held.sheet = fact
+    const api = fakeApi(routes)
+    globalThis.fetch = api.fetch
+    const client = new SkeletiqClient(TEST_CONFIG)
+    const resolver = new DesignResolver(client)
+    const run = (input: ProposeInput = {}) => runProposeImport(client, resolver, { repo_root: root, ...input })
+    return { api, run }
+}
+
+const POST_OK: Route = { match: 'POST /api/v1/import-proposals', status: 201, body: FILED }
+
+function structured(result: { structuredContent?: unknown }): Record<string, unknown> {
+    return (result.structuredContent ?? {}) as Record<string, unknown>
+}
+
+function text(result: { content: { type: string; text?: string }[] }): string {
+    return result.content.map((block) => block.text ?? '').join('\n')
+}
+
+function digestOf(result: { structuredContent?: unknown }): string {
+    return String(structured(result)['digest'])
+}
+
+function posts(api: { calls: { method: string; body: unknown }[] }) {
+    return api.calls.filter((call) => call.method === 'POST')
+}
+
+describe('refusals before anything is sent', () => {
+    it('test_refuses_empty_proposal', async () => {
+        const { run, api } = setup([POST_OK], sheet({ units: [], signals: [] }))
+        const result = await run()
+        expect(result.isError).toBe(true)
+        expect(text(result)).toContain('Nothing to propose')
+        expect(api.calls).toEqual([])
+    })
+
+    it('test_refuses_past_caps_with_counts', async () => {
+        const many = Array.from({ length: 201 }, (_, i) => unit(`svc${i}`))
+        const { run, api } = setup([POST_OK], sheet({ units: many, signals: [] }))
+        const result = await run()
+        expect(result.isError).toBe(true)
+        expect(text(result)).toContain('components: 201 (the limit is 200)')
+        expect(api.calls).toEqual([])
+    })
+
+    it('test_refuses_past_byte_cap', async () => {
+        const long = 'x'.repeat(240)
+        const evidence = Array.from({ length: 5 }, (_, i) => ({ path: `${'d/'.repeat(240)}f${i}.yml`, start_line: 1, end_line: 2 }))
+        const heavy = Array.from({ length: 190 }, (_, i) =>
+            unit(`${long}${i}`, { key: `${'k'.repeat(500)}${i}`, canonical_key: `${'c'.repeat(500)}${i}`, evidence }),
+        )
+        const { run, api } = setup([POST_OK], sheet({ units: heavy, signals: [] }))
+        const result = await run()
+        expect(result.isError).toBe(true)
+        expect(text(result)).toMatch(/is \d+ bytes and the limit is 900000/)
+        expect(api.calls).toEqual([])
+    })
+
+    it('a secret hit stops the send before any request', async () => {
+        const { run, api } = setup([POST_OK])
+        const result = await run({
+            components: [{ name: 'api', type: 'service', description: 'key AKIAIOSFODNN7EXAMPLE', unit_keys: ['compose:api'] }],
+            confirm_digest: 'anything',
+        })
+        expect(result.isError).toBe(true)
+        expect(text(result)).toContain('look like a secret')
+        expect(api.calls).toEqual([])
+    })
+
+    it('a digest that does not match is refused', async () => {
+        const { run, api } = setup([POST_OK])
+        const result = await run({ confirm_digest: 'not-the-digest' })
+        expect(result.isError).toBe(true)
+        expect(text(result)).toContain('the payload changed since the dry run')
+        expect(posts(api)).toEqual([])
+    })
+})
+
+describe('the dry run', () => {
+    it('carries the digest and no section unless show asks', async () => {
+        const { run, api } = setup([POST_OK])
+        const plain = await run()
+        expect(plain.isError).toBeFalsy()
+        expect(text(plain)).toContain(digestOf(plain))
+        expect(structured(plain)['section']).toBeUndefined()
+        expect(text(plain)).toContain('bytes')
+
+        const shown = await run({ show: 'components' })
+        const section = structured(shown)['section'] as { items: unknown[] }
+        expect(section.items).toHaveLength(2)
+        expect(api.calls).toEqual([])
+    })
+
+    it('shows items 51 to 100 on page 2 of a 120-item section', async () => {
+        const many = Array.from({ length: 120 }, (_, i) => unit(`svc${String(i + 1).padStart(3, '0')}`))
+        const { run } = setup([POST_OK], sheet({ units: many, signals: [] }))
+        const result = await run({ show: 'units', page: 2 })
+        const items = (structured(result)['section'] as { items: { name: string }[] }).items
+        expect(items).toHaveLength(50)
+        expect(items[0]?.name).toBe('svc051')
+        expect(items[49]?.name).toBe('svc100')
+    })
+
+    it('says so when the scan was cut short', async () => {
+        const { run } = setup([POST_OK], sheet({ truncated: true, skipped_counts: { file_cap: 3 } }))
+        const result = await run()
+        expect(text(result)).toContain(CUT_SHORT_LINE)
+    })
+})
+
+describe('the proposal', () => {
+    it('cannot be made to mark a fact declared', async () => {
+        const built = await buildProposal(root, sheet(), {
+            grouping: 'agent',
+            components: [
+                { name: 'Everything', type: 'service', unit_keys: ['compose:api', 'compose:db'], scan_confidence: 'declared' } as never,
+            ],
+        })
+        expect(built.request.components.map((c) => c.scan_confidence)).toEqual(['proposed'])
+        expect(built.request.units?.every((u) => u.state === 'observed')).toBe(true)
+    })
+
+    it('scan-only leaves every signal an open question', async () => {
+        const built = await buildProposal(root, sheet(), { grouping: 'scan_only' })
+        expect(built.request.components).toHaveLength(2)
+        expect(built.request.open_questions).toHaveLength(3)
+        expect(built.request.connections).toEqual([])
+        expect(built.request.coverage).toEqual({ signals_total: 3, signals_closed: 0, dismissed: 0 })
+    })
+
+    it('adds coverage counts up', async () => {
+        const fact = sheet()
+        const built = await buildProposal(root, fact, {
+            grouping: 'agent',
+            components: [],
+            resolutions: [
+                { signal_key: fact.signals[0]!.key, kind: 'connection', target_unit_key: 'compose:db', target_refs: [{ path: 'docker-compose.yml', start_line: 1, end_line: 2 }] },
+                { signal_key: fact.signals[1]!.key, kind: 'dismissed', reason: 'a log setting' },
+            ],
+        })
+        const coverage = built.request.coverage!
+        expect(built.request.connections).toHaveLength(1)
+        expect(['anchored', 'proposed']).toContain(built.request.connections![0]!.scan_confidence)
+        expect(coverage.signals_closed! + coverage.dismissed! + built.request.open_questions!.length).toBe(coverage.signals_total)
+    })
+
+    it('yields the same digest for a second build of the same commit', async () => {
+        const first = await buildProposal(root, sheet(), { grouping: 'scan_only' })
+        const second = await buildProposal(root, sheet(), { grouping: 'scan_only' })
+        expect(second.digest).toBe(first.digest)
+    })
+})
+
+describe('sending', () => {
+    it('sends exactly the confirmed payload and writes the lockfile after a 2xx', async () => {
+        const { run, api } = setup([POST_OK])
+        const dry = await run()
+        const sent = await run({ confirm_digest: digestOf(dry) })
+        expect(sent.isError).toBeFalsy()
+        expect(text(sent)).toContain(FILED.review_url)
+        expect(posts(api)).toHaveLength(1)
+        const read = await readLockfile(root)
+        expect(read.lock?.last_proposal_id).toBe('p-new')
+    })
+
+    it('test_send_failure_leaves_lockfile_untouched', async () => {
+        const { run } = setup([{ match: 'POST /api/v1/import-proposals', status: 503, body: { error: { code: 'SERVICE_UNAVAILABLE', message: 'down' } } }])
+        const dry = await run()
+        const sent = await run({ confirm_digest: digestOf(dry) })
+        expect(sent.isError).toBe(true)
+        expect(text(sent)).toContain('Nothing was recorded locally; sending again is safe')
+        await expect(readFile(path.join(root, LOCKFILE_PATH))).rejects.toMatchObject({ code: 'ENOENT' })
+    })
+
+    it('test_old_server_without_import_routes_says_so', async () => {
+        const { run } = setup([{ match: 'POST /api/v1/import-proposals', status: 404, body: { detail: 'Not Found' } }])
+        const dry = await run()
+        const sent = await run({ confirm_digest: digestOf(dry) })
+        expect(sent.isError).toBe(true)
+        expect(text(sent)).toContain('does not support imports yet')
+    })
+
+    it('sends the project learnt from the status poll as the target and saves it', async () => {
+        await writeLockfile(root, { version: 1, commit: 'old', last_proposal_id: 'p-old', project_id: null, entries: {}, resolutions: {} })
+        const { run, api } = setup([
+            POST_OK,
+            {
+                match: 'GET /api/v1/import-proposals/p-old/status',
+                body: { id: 'p-old', status: 'accepted', review_url: 'u', project_id: PROJECT_ID, version: 1, updated_at: '2026-12-01T00:00:00Z' },
+            },
+        ])
+        const dry = await run()
+        expect(text(dry)).toContain(PROJECT_ID)
+        await run({ confirm_digest: digestOf(dry) })
+        expect((posts(api)[0]?.body as { target: { project_id: string } }).target.project_id).toBe(PROJECT_ID)
+        expect((await readLockfile(root)).lock?.project_id).toBe(PROJECT_ID)
+    })
+
+    it('sends without a target when the status poll fails, and says so', async () => {
+        await writeLockfile(root, { version: 1, commit: 'old', last_proposal_id: 'p-old', project_id: null, entries: {}, resolutions: {} })
+        const { run, api } = setup([POST_OK, { match: 'GET /api/v1/import-proposals/p-old/status', status: 500, body: {} }])
+        const dry = await run()
+        expect(text(dry)).toContain('could not be looked up')
+        const sent = await run({ confirm_digest: digestOf(dry) })
+        expect(sent.isError).toBeFalsy()
+        expect((posts(api)[0]?.body as { target?: unknown }).target).toBeUndefined()
+        expect(text(sent)).toContain('could not be looked up')
+    })
+
+    it('explains a 403 that names read: a project can be named by id instead', async () => {
+        const { run } = setup([
+            {
+                match: 'GET /api/v1/projects/',
+                status: 403,
+                body: { error: { code: 'INSUFFICIENT_SCOPE', message: 'no', detail: { required_scope: 'read' } } },
+            },
+        ])
+        const result = await run({ title: 'Shop' })
+        expect(result.isError).toBe(true)
+        expect(text(result)).toContain('pass its id as project_id')
+    })
+
+    it('test_cut_scan_is_sent_as_cut', async () => {
+        const { run, api } = setup([POST_OK], sheet({ truncated: true, skipped_counts: { file_cap: 3, unreadable: 1 } }))
+        const dry = await run()
+        expect(text(dry)).toContain(CUT_SHORT_LINE)
+        await run({ confirm_digest: digestOf(dry) })
+        const body = posts(api)[0]?.body as { truncated: boolean; skipped_counts: Record<string, number> }
+        expect(body.truncated).toBe(true)
+        expect(body.skipped_counts).toEqual({ file_cap: 3, unreadable: 1 })
+    })
+
+    it('test_withheld_count_is_relayed', async () => {
+        const { run } = setup(
+            [{ match: 'POST /api/v1/import-proposals', status: 201, body: { ...FILED, kind: 'observation', differences: 4, gone_withheld: 2 } }],
+            sheet({ truncated: true }),
+        )
+        const dry = await run()
+        const sent = await run({ confirm_digest: digestOf(dry) })
+        expect(text(sent)).toContain('4 difference(s)')
+        expect(text(sent)).toContain('2 parts were not marked as gone because the scan was cut short.')
+    })
+})
+
+describe('target from the lockfile', () => {
+    it('uses a saved project_id and makes no status request', async () => {
+        await writeLockfile(root, { version: 1, commit: 'old', last_proposal_id: 'p-old', project_id: PROJECT_ID, entries: {}, resolutions: {} })
+        const { run, api } = setup([POST_OK, { match: 'GET /api/v1/import-proposals/p-old/status', status: 500, body: {} }])
+        const dry = await run()
+        await run({ confirm_digest: digestOf(dry) })
+        expect((posts(api)[0]?.body as { target: { project_id: string } }).target.project_id).toBe(PROJECT_ID)
+        expect(api.calls.filter((call) => call.method === 'GET')).toEqual([])
+    })
+
+    it('stops a secret-looking title on a new project before any request', async () => {
+        const { run, api } = setup([POST_OK])
+        const result = await run({ new_project: true, title: 'key AKIAIOSFODNN7EXAMPLE', confirm_digest: 'anything' })
+        expect(result.isError).toBe(true)
+        expect(text(result)).toContain('look like a secret')
+        expect(api.calls).toEqual([])
+    })
+})
+
+describe('failure paths', () => {
+    async function sendAgainst(route: Route) {
+        const { run, api } = setup([route])
+        const dry = await run()
+        const sent = await run({ confirm_digest: digestOf(dry) })
+        return { sent, api }
+    }
+    async function untouched() {
+        await expect(readFile(path.join(root, LOCKFILE_PATH))).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+
+    it('relays the field errors of a 422', async () => {
+        const { sent } = await sendAgainst({
+            match: 'POST /api/v1/import-proposals',
+            status: 422,
+            body: { error: { code: 'VALIDATION_ERROR', message: 'Invalid request', detail: { field: 'connections.0.source' } } },
+        })
+        expect(sent.isError).toBe(true)
+        expect(text(sent)).toContain('The server rejected the proposal: Invalid request')
+        expect(text(sent)).toContain('connections.0.source')
+        await untouched()
+    })
+
+    it('says a retry is safe after a network error', async () => {
+        const { run } = setup([POST_OK])
+        const dry = await run()
+        globalThis.fetch = (async () => {
+            throw new TypeError('fetch failed')
+        }) as typeof fetch
+        const sent = await run({ confirm_digest: digestOf(dry) })
+        expect(sent.isError).toBe(true)
+        expect(text(sent)).toContain('Nothing was recorded locally and nothing was filed that you can rely on; sending again is safe.')
+        await untouched()
+    })
+
+    it('lists the candidates of a 409', async () => {
+        const { sent } = await sendAgainst({
+            match: 'POST /api/v1/import-proposals',
+            status: 409,
+            body: {
+                error: {
+                    code: 'IMPORT_TARGET_AMBIGUOUS',
+                    message: 'Several projects hold this repo',
+                    detail: { code: 'IMPORT_TARGET_AMBIGUOUS', candidates: [{ project_id: PROJECT_ID, title: 'Shop' }] },
+                },
+            },
+        })
+        expect(sent.isError).toBe(true)
+        expect(text(sent)).toContain(`- Shop (${PROJECT_ID})`)
+        expect(text(sent)).toContain('Call again with project_id set to one of these.')
+        await untouched()
+    })
+
+    it('names the import scope on a 403', async () => {
+        const { sent } = await sendAgainst({
+            match: 'POST /api/v1/import-proposals',
+            status: 403,
+            body: { error: { code: 'INSUFFICIENT_SCOPE', message: 'no', detail: { required_scope: 'import' } } },
+        })
+        expect(sent.isError).toBe(true)
+        expect(text(sent)).toContain('This token cannot propose imports: create one with Propose imports under Settings, Agent access.')
+        await untouched()
+    })
+
+    it('says the proposal is filed when the lockfile cannot be written', async () => {
+        const { run } = setup([POST_OK])
+        const dry = await run()
+        // A file where the lockfile's folder must go makes the write fail.
+        await writeFile(path.join(root, '.skeletiq'), 'not a folder')
+        const sent = await run({ confirm_digest: digestOf(dry) })
+        expect(sent.isError).toBeFalsy()
+        expect(text(sent)).toContain('The proposal was filed, but the lockfile could not be written:')
+        expect(structured(sent)['lockfile_written']).toBe(false)
+    })
+
+    it('says the answer could not be read when a 2xx body is malformed', async () => {
+        const { sent } = await sendAgainst({ match: 'POST /api/v1/import-proposals', status: 201, body: { nope: true } })
+        expect(sent.isError).toBe(true)
+        expect(text(sent)).toContain('accepted the request but its answer could not be read')
+        await untouched()
+    })
+})

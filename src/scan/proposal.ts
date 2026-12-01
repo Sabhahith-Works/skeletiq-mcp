@@ -1,0 +1,390 @@
+/**
+ * Building the exact request `propose_import` sends, from a fact sheet and an agent's grouping.
+ *
+ * Declared facts (units, their states, declared connections, env names, skip counts and whether
+ * the scan was cut short) come from the fact sheet. The agent's input can name groups, close
+ * signals and cite lines; it cannot set a unit's state or a component's `declared` state, because
+ * the request is built field by field and no field of the input is copied through.
+ */
+
+import { createHash } from 'node:crypto'
+
+import { checkAnchor, readLines } from './anchor.js'
+import { hashLines, readLockfile, type LockEntry, type Lockfile, type Resolution } from './lockfile.js'
+import {
+    MAX_IMPORT_COMPONENTS,
+    MAX_IMPORT_CONNECTIONS,
+    MAX_IMPORT_ENV_NAMES,
+    MAX_IMPORT_EVIDENCE,
+    MAX_IMPORT_QUESTIONS,
+    MAX_IMPORT_UNIT_CONNECTIONS,
+    MAX_IMPORT_UNIT_KEYS_PER_COMPONENT,
+    MAX_IMPORT_UNITS,
+    IMPORT_SCHEMA_VERSION,
+    type CodeEvidence,
+    type FactSheet,
+    type ImportProposalRequest,
+    type LineRef,
+    type ScanSignal,
+    type ScanUnit,
+    type UnitKind,
+} from './types.js'
+
+type Target = NonNullable<ImportProposalRequest['target']>
+type Component = ImportProposalRequest['components'][number]
+type Connection = NonNullable<ImportProposalRequest['connections']>[number]
+type Question = NonNullable<ImportProposalRequest['open_questions']>[number]
+
+/** One group an agent proposes: the unit keys it holds and how to present them. */
+export interface ComponentInput {
+    name: string
+    type: UnitKind
+    description?: string
+    technology?: string
+    unit_keys: string[]
+}
+
+/** How an agent closes one signal. */
+export interface ResolutionInput {
+    signal_key: string
+    kind: 'connection' | 'dismissed' | 'open_question'
+    /** Required for `dismissed`; the question text for `open_question` when given. */
+    reason?: string
+    /** `connection`: the unit the signal is found in is the source unless this names another. */
+    source_unit_key?: string
+    /** `connection`: the unit the signal points at. */
+    target_unit_key?: string
+    /** `connection`: lines that hold the source's name; defaults to the signal's own citations. */
+    source_refs?: LineRef[]
+    /** `connection`: lines that hold the target's name. */
+    target_refs?: LineRef[]
+    protocol?: string
+    label?: string
+    is_async?: boolean
+}
+
+export interface ProposalInput {
+    grouping: 'agent' | 'scan_only'
+    target?: Target | undefined
+    components?: ComponentInput[] | undefined
+    resolutions?: ResolutionInput[] | undefined
+}
+
+export interface BuiltProposal {
+    request: ImportProposalRequest
+    digest: string
+    problems: string[]
+    /** What the lockfile should hold once the proposal is filed. */
+    lock: Pick<Lockfile, 'entries' | 'resolutions'>
+}
+
+/** Key prefix under which `resolutions` remembers the component id a unit was given. */
+export const COMPONENT_ID_KEY_PREFIX = 'component:'
+
+const ID_PATTERN = /^imp_[a-z0-9_]+$/
+const ID_SLUG_MAX = 120
+// Each cap below repeats a private cap in ./types.ts (named in the comment); keep them equal.
+/** types.ts QUESTION_MAX */
+const QUESTION_TEXT_MAX = 500
+/** types.ts DESCRIPTION_MAX */
+const DESCRIPTION_MAX = 600
+/** types.ts NAME_MAX */
+const NAME_MAX = 255
+/** types.ts PATH_MAX */
+const PATH_MAX = 512
+/** types.ts REASON_MAX */
+const REASON_MAX = 200
+/** types.ts PROTOCOL_MAX */
+const PROTOCOL_MAX = 64
+
+/** JSON with object keys sorted, so equal values serialise to equal text. */
+export function canonicalJson(value: unknown): string {
+    return JSON.stringify(sortKeys(value))
+}
+
+function sortKeys(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(sortKeys)
+    if (value !== null && typeof value === 'object') {
+        const out: Record<string, unknown> = {}
+        for (const key of Object.keys(value).sort()) {
+            const entry = (value as Record<string, unknown>)[key]
+            if (entry !== undefined) out[key] = sortKeys(entry)
+        }
+        return out
+    }
+    return value
+}
+
+function slug(name: string): string {
+    const text = name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, ID_SLUG_MAX)
+    return text === '' ? 'component' : text
+}
+
+function evidenceOf(refs: LineRef[]): CodeEvidence[] {
+    return refs.slice(0, MAX_IMPORT_EVIDENCE).map((ref) => ({
+        path: ref.path.slice(0, PATH_MAX),
+        status: 'verified' as const,
+        start_line: ref.start_line,
+        end_line: ref.end_line,
+    }))
+}
+
+function clip(text: string | undefined, max: number): string | undefined {
+    if (text === undefined) return undefined
+    const trimmed = text.trim()
+    return trimmed === '' ? undefined : trimmed.slice(0, max)
+}
+
+/** A component for a set of units: one unit keeps that unit's state; a group is the agent's proposal. */
+function component(
+    id: string,
+    input: { name: string; type: UnitKind; description?: string | undefined; technology?: string | undefined },
+    units: ScanUnit[],
+): Component {
+    const first = units[0] as ScanUnit
+    const out: Component = {
+        id,
+        name: input.name.trim().slice(0, NAME_MAX) || first.name,
+        type: input.type,
+        scan_confidence: units.length === 1 ? first.state : 'proposed',
+        unit_keys: units.map((unit) => unit.key),
+        evidence: evidenceOf(units.flatMap((unit) => unit.evidence)),
+    }
+    const technology = clip(input.technology, NAME_MAX) ?? first.technology ?? undefined
+    if (technology !== undefined) out.technology = technology
+    const description = clip(input.description, DESCRIPTION_MAX)
+    if (description !== undefined) out.description = description
+    if (input.type === 'external') out.third_party = true
+    return out
+}
+
+function signalQuestion(signal: ScanSignal, owner: string, text?: string): Question {
+    const hint = signal.hint === null ? '' : ` (${signal.hint})`
+    const own = `${owner} may depend on ${signal.name}${hint}; what does it point at?`
+    return {
+        key: `question:${signal.key}`,
+        text: (clip(text, QUESTION_TEXT_MAX) ?? own).slice(0, QUESTION_TEXT_MAX),
+        signal_key: signal.key,
+        evidence: evidenceOf(signal.evidence),
+    }
+}
+
+/** Every cap the request is checked against, with the count that passed it. Empty when none did. */
+export function capProblems(request: ImportProposalRequest): string[] {
+    const out: string[] = []
+    const check = (label: string, count: number, limit: number): void => {
+        if (count > limit) out.push(`${label}: ${count} (the limit is ${limit})`)
+    }
+    check('components', request.components.length, MAX_IMPORT_COMPONENTS)
+    check('connections', request.connections?.length ?? 0, MAX_IMPORT_CONNECTIONS)
+    check('questions', request.open_questions?.length ?? 0, MAX_IMPORT_QUESTIONS)
+    check('units', request.units?.length ?? 0, MAX_IMPORT_UNITS)
+    check('unit connections', request.unit_connections?.length ?? 0, MAX_IMPORT_UNIT_CONNECTIONS)
+    check('env names', request.env_names?.length ?? 0, MAX_IMPORT_ENV_NAMES)
+    for (const item of request.components) {
+        check(`unit keys in component ${item.id}`, item.unit_keys?.length ?? 0, MAX_IMPORT_UNIT_KEYS_PER_COMPONENT)
+    }
+    return out
+}
+
+async function hashed(root: string, refs: LineRef[]): Promise<LockEntry[]> {
+    const out: LockEntry[] = []
+    for (const ref of refs.slice(0, MAX_IMPORT_EVIDENCE)) {
+        const lines = await readLines(root, ref)
+        if (lines !== null) out.push({ path: ref.path, start_line: ref.start_line, end_line: ref.end_line, sha256: hashLines(lines) })
+    }
+    return out
+}
+
+export async function buildProposal(root: string, sheet: FactSheet, input: ProposalInput): Promise<BuiltProposal> {
+    const problems: string[] = []
+    const { lock: saved, problem: lockProblem } = await readLockfile(root)
+    if (lockProblem !== null) problems.push(lockProblem)
+
+    const byKey = new Map(sheet.units.map((unit) => [unit.key, unit]))
+    const used = new Set<string>()
+    const unitComponent = new Map<string, string>()
+    const components: Component[] = []
+
+    const idFor = (units: ScanUnit[]): string => {
+        const primary = units[0] as ScanUnit
+        const remembered = saved?.resolutions[`${COMPONENT_ID_KEY_PREFIX}${primary.key}`]?.['component_id']
+        if (typeof remembered === 'string' && ID_PATTERN.test(remembered) && !used.has(remembered)) {
+            used.add(remembered)
+            return remembered
+        }
+        const base = `imp_${slug(primary.name)}`
+        let id = base
+        for (let n = 2; used.has(id); n += 1) id = `${base}_${n}`
+        used.add(id)
+        return id
+    }
+
+    const add = (id: string, spec: Parameters<typeof component>[1], units: ScanUnit[]): void => {
+        components.push(component(id, spec, units))
+        for (const unit of units) unitComponent.set(unit.key, id)
+    }
+
+    if (input.grouping === 'agent') {
+        for (const group of input.components ?? []) {
+            const units: ScanUnit[] = []
+            for (const unitKey of group.unit_keys) {
+                const unit = byKey.get(unitKey)
+                if (unit === undefined) problems.push(`Component "${group.name}": no unit has the key ${unitKey}; it was left out.`)
+                else if (unitComponent.has(unitKey)) problems.push(`Unit ${unitKey} is in two components; only the first keeps it.`)
+                else if (!units.includes(unit)) units.push(unit)
+            }
+            if (units.length === 0) {
+                problems.push(`Component "${group.name}" holds no known unit, so it was left out.`)
+                continue
+            }
+            add(idFor(units), group, units)
+        }
+        const left = sheet.units.filter((unit) => !unitComponent.has(unit.key))
+        for (const unit of left) add(idFor([unit]), { name: unit.name, type: unit.kind, technology: unit.technology ?? undefined }, [unit])
+        if (left.length > 0 && (input.components?.length ?? 0) > 0) {
+            problems.push(`${left.length} unit(s) were not in any component; each became its own component.`)
+        }
+    } else {
+        for (const unit of sheet.units) add(idFor([unit]), { name: unit.name, type: unit.kind, technology: unit.technology ?? undefined }, [unit])
+    }
+
+    // Signals: each ends as a connection, a dismissal or a question.
+    const signals = new Map(sheet.signals.map((signal) => [signal.key, signal]))
+    const ownerName = (signal: ScanSignal): string => byKey.get(signal.from)?.name ?? signal.from
+    const connections: Connection[] = []
+    const questions: Question[] = []
+    const resolutions: Record<string, Resolution> = {}
+    const entries: Record<string, LockEntry[]> = {}
+    let closed = 0
+    let dismissed = 0
+    const settled = new Set<string>()
+
+    if (input.grouping === 'agent') {
+        for (const resolution of input.resolutions ?? []) {
+            const signal = signals.get(resolution.signal_key)
+            if (signal === undefined) {
+                problems.push(`Resolution for ${resolution.signal_key}: no such signal in the scan; it was ignored.`)
+                continue
+            }
+            if (settled.has(signal.key)) {
+                problems.push(`Signal ${signal.key} was resolved twice; only the first counts.`)
+                continue
+            }
+
+            if (resolution.kind === 'dismissed') {
+                const reason = clip(resolution.reason, REASON_MAX)
+                if (reason === undefined) {
+                    problems.push(`Signal ${signal.key} was dismissed without a reason, so it stays an open question.`)
+                    continue
+                }
+                settled.add(signal.key)
+                dismissed += 1
+                resolutions[signal.key] = { kind: 'dismissed', reason }
+                continue
+            }
+
+            if (resolution.kind === 'open_question') {
+                settled.add(signal.key)
+                questions.push(signalQuestion(signal, ownerName(signal), resolution.reason))
+                resolutions[signal.key] = { kind: 'open_question' }
+                continue
+            }
+
+            const sourceKey = resolution.source_unit_key ?? signal.from
+            const targetKey = resolution.target_unit_key
+            const source = byKey.get(sourceKey)
+            const target = targetKey === undefined ? undefined : byKey.get(targetKey)
+            const sourceId = unitComponent.get(sourceKey)
+            const targetId = targetKey === undefined ? undefined : unitComponent.get(targetKey)
+            if (source === undefined || target === undefined || sourceId === undefined || targetId === undefined || targetKey === undefined) {
+                problems.push(`Signal ${signal.key}: a connection needs source and target units that are in the scan, so it stays an open question.`)
+                continue
+            }
+            const sourceRefs = resolution.source_refs ?? signal.evidence
+            const targetRefs = resolution.target_refs ?? []
+            const anchor = await checkAnchor(root, { sourceRefs, sourceName: source.name, targetRefs, targetName: target.name })
+            settled.add(signal.key)
+            closed += 1
+            const connectionKey = `connection:${signal.key}`
+            const out: Connection = {
+                key: connectionKey,
+                source: sourceId,
+                target: targetId,
+                scan_confidence: anchor.state,
+                signal_key: signal.key,
+                evidence: anchor.evidence.slice(0, MAX_IMPORT_EVIDENCE).map((item) => ({
+                    path: item.path,
+                    status: item.status,
+                    start_line: item.start_line,
+                    end_line: item.end_line,
+                    ...(item.reason === undefined ? {} : { reason: item.reason }),
+                })),
+            }
+            const protocol = clip(resolution.protocol, PROTOCOL_MAX)
+            if (protocol !== undefined) out.protocol = protocol
+            const label = clip(resolution.label, NAME_MAX)
+            if (label !== undefined) out.label = label
+            if (resolution.is_async !== undefined) out.is_async = resolution.is_async
+            connections.push(out)
+            resolutions[signal.key] = { kind: 'connection', connection_key: connectionKey }
+            const cited = await hashed(
+                root,
+                anchor.evidence.filter((item) => item.status === 'verified').map((item) => ({ path: item.path, start_line: item.start_line, end_line: item.end_line })),
+            )
+            if (cited.length > 0) entries[connectionKey] = cited
+        }
+    }
+
+    for (const signal of sheet.signals) {
+        if (settled.has(signal.key)) continue
+        questions.push(signalQuestion(signal, ownerName(signal)))
+        resolutions[signal.key] = { kind: 'open_question' }
+    }
+
+    for (const unit of sheet.units) {
+        const cited = await hashed(root, unit.evidence)
+        if (cited.length > 0) entries[unit.key] = cited
+        const id = unitComponent.get(unit.key)
+        if (id !== undefined) resolutions[`${COMPONENT_ID_KEY_PREFIX}${unit.key}`] = { kind: 'open_question', component_id: id }
+    }
+
+    const request: ImportProposalRequest = {
+        schema_version: IMPORT_SCHEMA_VERSION,
+        repo: { ...sheet.repo },
+        grouping: input.grouping,
+        components,
+        connections,
+        open_questions: questions,
+        units: sheet.units.map((unit) => ({
+            key: unit.key,
+            canonical_key: unit.canonical_key,
+            identity: unit.identity,
+            kind: unit.kind,
+            name: unit.name,
+            technology: unit.technology,
+            state: unit.state,
+            source: unit.source,
+            evidence: evidenceOf(unit.evidence),
+        })),
+        unit_connections: sheet.connections.map((connection) => ({
+            key: connection.key,
+            source: connection.source,
+            target: connection.target,
+            protocol: connection.protocol,
+            evidence: evidenceOf(connection.evidence),
+        })),
+        env_names: [...sheet.env_names],
+        coverage: { signals_total: sheet.signals.length, signals_closed: closed, dismissed },
+        skipped_counts: { ...sheet.skipped_counts },
+        truncated: sheet.truncated,
+    }
+    if (input.target !== undefined) request.target = input.target
+
+    const digest = createHash('sha256').update(canonicalJson(request)).digest('hex')
+    return { request, digest, problems, lock: { entries, resolutions } }
+}

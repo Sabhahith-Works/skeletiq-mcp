@@ -1,0 +1,390 @@
+/**
+ * The two operations behind `scan_repo` and `propose_import`.
+ *
+ * `runScanRepo` reads the repository and shows what it found; it sends nothing and writes nothing.
+ * `runProposeImport` builds the request and, by default, only describes it (a dry run). It sends
+ * only when `confirm_digest` equals the digest of a fresh build, and it writes the lockfile only
+ * after the server answered 2xx.
+ */
+
+import * as z from 'zod/v4'
+
+import { SkeletiqApiError, SkeletiqNetworkError, describeApiError } from '../http/errors.js'
+import type { SkeletiqClient } from '../http/client.js'
+import { resolveRepoRoot } from '../lib/evidence.js'
+import type { DesignResolver } from '../lib/resolve.js'
+import { failure, guard, ok, type ToolResult } from '../lib/result.js'
+import { ImportProposalFiledSchema, ImportProposalStatusSchema } from '../wire/schemas.js'
+import { readLockfile, writeLockfile, type Lockfile } from './lockfile.js'
+import { renderPreview } from './preview.js'
+import {
+    buildProposal,
+    capProblems,
+    type BuiltProposal,
+    type ComponentInput,
+    type ResolutionInput,
+} from './proposal.js'
+import { READ_ERROR_REASONS } from './limits.js'
+import { scanRepo } from './scan.js'
+import { describeHits, findSecrets } from './secrets.js'
+import {
+    MAX_IMPORT_PAYLOAD_BYTES,
+    importProposalRequest,
+    type FactSheet,
+    type ImportProposalRequest,
+} from './types.js'
+
+export const SECTION_PAGE_SIZE = 50
+/** Schema issues listed before the rest are summarised as a count. */
+const ISSUES_SHOWN = 5
+/** Characters of a 422 answer relayed to the caller. */
+const FIELD_ERRORS_MAX_CHARS = 1500
+export const SECTIONS = ['components', 'connections', 'questions', 'units'] as const
+export type Section = (typeof SECTIONS)[number]
+
+export const CUT_SHORT_LINE =
+    'The scan was cut short: a limit on files or time stopped it, so this list may be missing parts.'
+
+export interface ScanInput {
+    repo_root?: string | undefined
+    scope_path?: string | undefined
+}
+
+export interface ProposeInput extends ScanInput {
+    /** Defaults to `agent` when `components` is given, otherwise `scan_only`. */
+    grouping?: 'agent' | 'scan_only' | undefined
+    components?: ComponentInput[] | undefined
+    resolutions?: ResolutionInput[] | undefined
+    /** A project id, sent as given. */
+    project_id?: string | undefined
+    /** The title of an existing project to add to, or of the new project when `new_project` is true. */
+    title?: string | undefined
+    new_project?: boolean | undefined
+    show?: Section | undefined
+    page?: number | undefined
+    confirm_digest?: string | undefined
+}
+
+type Target = NonNullable<ImportProposalRequest['target']>
+
+async function openRepo(input: ScanInput): Promise<{ root: string; sheet: FactSheet } | ToolResult> {
+    const requested = input.repo_root ?? process.cwd()
+    const root = await resolveRepoRoot(requested)
+    if (root === null) return failure(`repo_root ${requested} cannot be read; pass the repository folder.`)
+    const sheet = await scanRepo(root, input.scope_path === undefined ? {} : { scopePath: input.scope_path })
+    return { root, sheet }
+}
+
+function isResult(value: unknown): value is ToolResult {
+    return typeof value === 'object' && value !== null && 'content' in value
+}
+
+export async function runScanRepo(input: ScanInput): Promise<ToolResult> {
+    return guard(async () => {
+        const opened = await openRepo(input)
+        if (isResult(opened)) return opened
+        const { sheet } = opened
+        return ok(
+            {
+                units: sheet.units.length,
+                connections: sheet.connections.length,
+                signals: sheet.signals.length,
+                truncated: sheet.truncated,
+                skipped_counts: sheet.skipped_counts,
+            },
+            renderPreview(sheet),
+        )
+    })
+}
+
+function countBy<T>(items: T[], pick: (item: T) => string): string {
+    const counts = new Map<string, number>()
+    for (const item of items) counts.set(pick(item), (counts.get(pick(item)) ?? 0) + 1)
+    return counts.size === 0 ? 'none' : [...counts].map(([name, count]) => `${count} ${name}`).join(', ')
+}
+
+function describeTarget(target: Target | undefined, note: string | null): string {
+    if (target === undefined) return `no target: the server decides${note === null ? '' : ` (${note})`}`
+    if (target.project_id) return `project ${target.project_id}`
+    if (target.new_project) return `a new project titled "${target.title ?? ''}"`
+    return 'no target: the server decides'
+}
+
+function withheldLine(count: number, sheet: FactSheet): string {
+    const unread = READ_ERROR_REASONS.some((reason) => (sheet.skipped_counts[reason] ?? 0) > 0)
+    const cause =
+        sheet.truncated && unread
+            ? 'the scan was cut short and could not read some files'
+            : sheet.truncated
+              ? 'the scan was cut short'
+              : unread
+                ? 'the scan could not read some files'
+                : 'the scan was cut short or could not read some files'
+    return `${count} part${count === 1 ? ' was' : 's were'} not marked as gone because ${cause}.`
+}
+
+function fieldErrors(error: SkeletiqApiError): string {
+    const detail = error.detail
+    if (detail === undefined) return error.message
+    let text: string
+    try {
+        text = JSON.stringify(detail)
+    } catch {
+        return error.message
+    }
+    const cut = text.length > FIELD_ERRORS_MAX_CHARS ? ' ...(cut: the server listed more)' : ''
+    return `${error.message} ${text.slice(0, FIELD_ERRORS_MAX_CHARS)}${cut}`
+}
+
+function refused(error: unknown, when: 'target' | 'send'): ToolResult {
+    if (error instanceof SkeletiqNetworkError) {
+        return failure(`${error.message} Nothing was recorded locally and nothing was filed that you can rely on; sending again is safe.`)
+    }
+    if (!(error instanceof SkeletiqApiError)) throw error
+    const detail = error.detail !== undefined && !Array.isArray(error.detail) ? error.detail : undefined
+    if (error.status === 403) {
+        const scope = detail?.['required_scope']
+        if (scope === 'import') {
+            return failure('This token cannot propose imports: create one with Propose imports under Settings, Agent access.')
+        }
+        if (scope === 'read') {
+            return failure('Naming a project by title needs Read designs: pass its id as project_id, or add that scope to the token.')
+        }
+    }
+    if (when === 'send') {
+        if (error.status === 404 && error.code.startsWith('HTTP_')) {
+            return failure('This server does not support imports yet. Nothing was filed; update the SkeletIQ server or use a deployment that has imports.')
+        }
+        if (error.status === 409) {
+            const candidates = detail?.['candidates']
+            const list = Array.isArray(candidates)
+                ? candidates
+                      .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
+                      .map((item) => `- ${String(item['title'] ?? '')} (${String(item['project_id'] ?? '')})`)
+                : []
+            return failure([error.message, ...list, ...(list.length > 0 ? ['Call again with project_id set to one of these.'] : [])].join('\n'))
+        }
+        if (error.status === 422) return failure(`The server rejected the proposal: ${fieldErrors(error)}`)
+        if (error.status >= 500) {
+            return failure(`${describeApiError(error)}\nNothing was recorded locally; sending again is safe.`)
+        }
+    }
+    return failure(describeApiError(error))
+}
+
+/** The target to use and a note when a lookup failed; or a refusal. */
+async function resolveTarget(
+    client: SkeletiqClient,
+    resolver: DesignResolver,
+    input: ProposeInput,
+    sheet: FactSheet,
+    lock: Lockfile | null,
+): Promise<{ target: Target | undefined; note: string | null } | ToolResult> {
+    if (input.project_id !== undefined) {
+        if (!z.uuid().safeParse(input.project_id).success) {
+            return failure(`project_id ${input.project_id} is not a project id (a UUID). To name a project by its title, pass title instead.`)
+        }
+        return { target: { project_id: input.project_id }, note: null }
+    }
+    if (input.new_project === true) {
+        return { target: { new_project: true, title: (input.title ?? sheet.repo.name).slice(0, 255) }, note: null }
+    }
+    if (input.title !== undefined) {
+        try {
+            const project = await resolver.resolveProject(input.title)
+            return { target: { project_id: project.id }, note: null }
+        } catch (error) {
+            if (error instanceof Error && error.message.startsWith('No SkeletIQ project matches')) {
+                return failure(`${error.message} Check the title, pass project_id, or set new_project to true to create a project with this title.`)
+            }
+            if (error instanceof SkeletiqApiError || error instanceof SkeletiqNetworkError) return refused(error, 'target')
+            throw error
+        }
+    }
+    if (lock?.project_id) return { target: { project_id: lock.project_id }, note: null }
+    if (lock?.last_proposal_id) {
+        try {
+            const raw = await client.request<unknown>(`/import-proposals/${encodeURIComponent(lock.last_proposal_id)}/status`)
+            const status = ImportProposalStatusSchema.parse(raw)
+            if (status.status === 'accepted' && status.project_id) return { target: { project_id: status.project_id }, note: null }
+            return { target: undefined, note: null }
+        } catch (error) {
+            const why = error instanceof SkeletiqApiError ? describeApiError(error) : error instanceof Error ? error.message : String(error)
+            return { target: undefined, note: `the project this repo became could not be looked up (${why}), so the server decides` }
+        }
+    }
+    return { target: undefined, note: null }
+}
+
+function sectionItems(request: ImportProposalRequest, section: Section): unknown[] {
+    switch (section) {
+        case 'components':
+            return request.components
+        case 'connections':
+            return request.connections ?? []
+        case 'questions':
+            return request.open_questions ?? []
+        case 'units':
+            return request.units ?? []
+    }
+}
+
+function refusalFor(request: ImportProposalRequest): string | null {
+    if (request.components.length === 0) {
+        return 'Nothing to propose: the scan found no units. Point repo_root or scope_path at a folder that holds compose files, Kubernetes manifests, Dockerfiles or package manifests.'
+    }
+    const caps = capProblems(request)
+    if (caps.length > 0) {
+        return `The proposal is past the limits:\n${caps.map((line) => `- ${line}`).join('\n')}\nNarrow it with scope_path, or add a .skeletiq/import-ignore file, then try again.`
+    }
+    const parsed = importProposalRequest.safeParse(request)
+    if (!parsed.success) {
+        const issues = parsed.error.issues
+        const listed = issues
+            .slice(0, ISSUES_SHOWN)
+            .map((issue) => `- ${issue.path.join('.')}: ${issue.message}`)
+        if (issues.length > ISSUES_SHOWN) listed.push(`...and ${issues.length - ISSUES_SHOWN} more`)
+        return `The proposal does not fit what SkeletIQ accepts:\n${listed.join('\n')}\nFix these fields and try again.`
+    }
+    return null
+}
+
+export async function runProposeImport(
+    client: SkeletiqClient,
+    resolver: DesignResolver,
+    input: ProposeInput,
+): Promise<ToolResult> {
+    return guard(async () => {
+        const opened = await openRepo(input)
+        if (isResult(opened)) return opened
+        const { root, sheet } = opened
+        const sending = input.confirm_digest !== undefined
+
+        const grouping = input.grouping ?? (input.components !== undefined && input.components.length > 0 ? 'agent' : 'scan_only')
+        const base = { grouping, components: input.components, resolutions: input.resolutions } as const
+
+        // Local checks come first: a refusal or a secret hit must not cost a request.
+        const first = await buildProposal(root, sheet, base)
+        const early = refusalFor(first.request)
+        if (early !== null) return failure(early)
+        if (sending) {
+            const hits = findSecrets(first.request)
+            if (hits.length > 0) return failure(`${describeHits(hits)}\nRemove or rename what is listed, then dry-run again.`)
+            if (input.new_project === true && input.project_id === undefined) {
+                const titleHits = findSecrets({ title: input.title ?? sheet.repo.name })
+                if (titleHits.length > 0) return failure(`${describeHits(titleHits)}\nChange the project title, then dry-run again.`)
+            }
+        }
+
+        const { lock } = await readLockfile(root)
+        const resolved = await resolveTarget(client, resolver, input, sheet, lock)
+        if (isResult(resolved)) return resolved
+        const { target, note } = resolved
+
+        const built: BuiltProposal = await buildProposal(root, sheet, { ...base, target })
+        const request = built.request
+        const bytes = Buffer.byteLength(JSON.stringify(request), 'utf8')
+        if (bytes > MAX_IMPORT_PAYLOAD_BYTES) {
+            return failure(
+                `The proposal is ${bytes} bytes and the limit is ${MAX_IMPORT_PAYLOAD_BYTES}. Narrow it with scope_path, or add a .skeletiq/import-ignore file, then try again.`,
+            )
+        }
+
+        if (!sending) {
+            const lines = [
+                `Dry run: nothing was sent and nothing was written. Digest: ${built.digest}`,
+                `Repo: ${request.repo.name}${request.repo.commit ? ` at ${request.repo.commit}` : ''}`,
+                `Grouping: ${grouping}`,
+                `Target: ${describeTarget(target, note)}`,
+                `Size: ${bytes} bytes`,
+                `Components: ${request.components.length} (${countBy(request.components, (c) => c.scan_confidence)})`,
+                `Connections: ${(request.connections ?? []).length} (${countBy(request.connections ?? [], (c) => c.scan_confidence)})`,
+                `Open questions: ${(request.open_questions ?? []).length}`,
+                `Units: ${(request.units ?? []).length}`,
+            ]
+            if (sheet.truncated) lines.push(CUT_SHORT_LINE)
+            for (const text of built.problems) lines.push(`Note: ${text}`)
+
+            const structured: Record<string, unknown> = {
+                digest: built.digest,
+                size_bytes: bytes,
+                truncated: sheet.truncated,
+                counts: {
+                    components: request.components.length,
+                    connections: (request.connections ?? []).length,
+                    questions: (request.open_questions ?? []).length,
+                    units: (request.units ?? []).length,
+                },
+            }
+            if (input.show !== undefined) {
+                const items = sectionItems(request, input.show)
+                const page = Math.max(1, Math.floor(input.page ?? 1))
+                const from = (page - 1) * SECTION_PAGE_SIZE
+                const slice = items.slice(from, from + SECTION_PAGE_SIZE)
+                lines.push(
+                    '',
+                    `## ${input.show}: items ${slice.length === 0 ? 0 : from + 1} to ${from + slice.length} of ${items.length} (page ${page})`,
+                    JSON.stringify(slice, null, 1),
+                )
+                structured['section'] = { name: input.show, page, items: slice }
+            }
+            lines.push('', `To send exactly this, call again with confirm_digest "${built.digest}".`)
+            return ok(structured, lines.join('\n'))
+        }
+
+        if (input.confirm_digest !== built.digest) {
+            return failure('Nothing was sent: the payload changed since the dry run. Run the dry run again and confirm the new digest.')
+        }
+
+        let raw: unknown
+        try {
+            raw = await client.request<unknown>('/import-proposals', { method: 'POST', body: request })
+        } catch (error) {
+            return refused(error, 'send')
+        }
+        const parsedFiled = ImportProposalFiledSchema.safeParse(raw)
+        if (!parsedFiled.success) {
+            return failure(
+                'The server accepted the request but its answer could not be read. The proposal may be filed, and the lockfile was not written; sending again replaces it.',
+            )
+        }
+        const filed = parsedFiled.data
+
+        const next: Lockfile = {
+            version: 1,
+            commit: sheet.repo.commit,
+            last_proposal_id: filed.id,
+            project_id: target?.project_id ?? lock?.project_id ?? null,
+            entries: built.lock.entries,
+            resolutions: built.lock.resolutions,
+        }
+        let lockNote: string | null = null
+        try {
+            await writeLockfile(root, next)
+        } catch (error) {
+            lockNote = `The proposal was filed, but the lockfile could not be written: ${error instanceof Error ? error.message : String(error)}`
+        }
+
+        const lines = [
+            `Filed${filed.replaced ? ' (replacing your earlier waiting proposal for this repo)' : ''}: review it at ${filed.review_url}`,
+            'Nothing changes until a person accepts it.',
+        ]
+        if (filed.kind === 'observation') {
+            lines.push(`This was a re-scan: ${filed.differences ?? 0} difference(s) found.`)
+            if ((filed.gone_withheld ?? 0) > 0) lines.push(withheldLine(filed.gone_withheld as number, sheet))
+        }
+        if (note !== null) lines.push(`Note: ${note}.`)
+        if (lockNote !== null) lines.push(lockNote)
+        return ok(
+            {
+                id: filed.id,
+                kind: filed.kind,
+                review_url: filed.review_url,
+                differences: filed.differences ?? null,
+                gone_withheld: filed.gone_withheld ?? null,
+                lockfile_written: lockNote === null,
+            },
+            lines.join('\n'),
+        )
+    })
+}
