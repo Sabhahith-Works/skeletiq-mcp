@@ -1,0 +1,112 @@
+/**
+ * Checking, on this machine, that a cited span of lines holds the name a claim depends on.
+ *
+ * The lines and the name stay in this process: only the path, the outcome and the line numbers go
+ * into the evidence a proposal carries.
+ */
+
+import { lstat, realpath } from 'node:fs/promises'
+import path from 'node:path'
+
+import { inside } from '../lib/evidence.js'
+import { MAX_SCAN_FILE_BYTES } from './limits.js'
+import { escapeRegExp } from './readers/reader.js'
+import type { LineRef } from './types.js'
+import { readRepoFile } from './walk.js'
+
+export const MAX_CITED_LINES = 200
+const MAX_REASON = 200
+const MAX_CITED_PATH = 512
+
+export interface CitationResult {
+    path: string
+    start_line: number
+    end_line: number
+    status: 'verified' | 'failed'
+    reason?: string
+}
+
+export interface AnchorInput {
+    sourceRefs: LineRef[]
+    sourceName: string
+    targetRefs: LineRef[]
+    targetName: string
+}
+
+export interface AnchorResult {
+    state: 'anchored' | 'proposed'
+    evidence: CitationResult[]
+}
+
+/** Why a span cannot be read as asked, or null when its numbers are acceptable. */
+function rangeProblem(ref: LineRef): string | null {
+    if (!Number.isInteger(ref.start_line) || !Number.isInteger(ref.end_line)) return 'line numbers must be whole numbers'
+    if (ref.start_line < 1 || ref.end_line < ref.start_line) return 'line range is not valid (1-based, start at or before end)'
+    if (ref.end_line - ref.start_line + 1 > MAX_CITED_LINES) {
+        return `line range too wide (over ${MAX_CITED_LINES} lines): cite the lines that hold the name`
+    }
+    return null
+}
+
+/** Lines `start_line` to `end_line` (1-based, inclusive) joined with `\n`, or null when they cannot be read. */
+export async function readLines(root: string, ref: LineRef): Promise<string | null> {
+    if (rangeProblem(ref) !== null) return null
+    const text = await readRepoFile(root, ref.path)
+    if (text === null) return null
+    const lines = text.split(/\r\n|\r|\n/)
+    if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+    if (ref.end_line > lines.length) return null
+    return lines.slice(ref.start_line - 1, ref.end_line).join('\n')
+}
+
+async function whyUnreadable(root: string, ref: LineRef): Promise<string> {
+    try {
+        const realRoot = await realpath(root)
+        const lexical = path.resolve(realRoot, ref.path)
+        if (lexical === realRoot || !inside(realRoot, lexical)) return 'outside the repository'
+        let size: number
+        try {
+            size = (await lstat(lexical)).size
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'file not found'
+            throw error
+        }
+        if (size > MAX_SCAN_FILE_BYTES) return `file too large (over ${MAX_SCAN_FILE_BYTES} bytes)`
+        const text = await readRepoFile(root, ref.path)
+        if (text === null) return 'file is secret-named, a link, or not readable text'
+        return 'cited lines are past the end of the file'
+    } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code
+        return typeof code === 'string' ? `file could not be read (${code})` : 'file could not be read'
+    }
+}
+
+/** Verified only when `name` appears in the cited lines as a whole token, ignoring case. */
+export async function checkCitation(root: string, ref: LineRef, name: string): Promise<CitationResult> {
+    const base = { path: ref.path.slice(0, MAX_CITED_PATH), start_line: ref.start_line, end_line: ref.end_line }
+    const failed = (reason: string): CitationResult => ({ ...base, status: 'failed', reason: reason.slice(0, MAX_REASON) })
+
+    const problem = rangeProblem(ref)
+    if (problem !== null) return failed(problem)
+    const trimmed = name.trim()
+    if (trimmed === '') return failed('nothing to look for: the name is empty')
+
+    const lines = await readLines(root, ref)
+    if (lines === null) return failed(await whyUnreadable(root, ref))
+
+    const pattern = new RegExp(`(?<![\\w$])${escapeRegExp(trimmed)}(?![\\w$])`, 'i')
+    if (!pattern.test(lines)) return failed('name not found in the cited lines')
+    return { ...base, status: 'verified' }
+}
+
+/** `anchored` when the name holds in cited lines at both ends; otherwise `proposed`. */
+export async function checkAnchor(root: string, input: AnchorInput): Promise<AnchorResult> {
+    const side = (refs: LineRef[], name: string): Promise<CitationResult[]> =>
+        Promise.all(refs.map((ref) => checkCitation(root, ref, name)))
+    const [source, target] = await Promise.all([
+        side(input.sourceRefs, input.sourceName),
+        side(input.targetRefs, input.targetName),
+    ])
+    const holds = (results: CitationResult[]): boolean => results.some((r) => r.status === 'verified')
+    return { state: holds(source) && holds(target) ? 'anchored' : 'proposed', evidence: [...source, ...target] }
+}
