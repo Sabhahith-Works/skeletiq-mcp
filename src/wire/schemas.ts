@@ -750,6 +750,7 @@ export const ImportProposalFiledSchema = z.looseObject({
     review_url: z.string(),
     counts: z.record(z.string(), z.number()),
     differences: z.number().nullable().optional(),
+    gone_withheld: z.number().nullable().optional(),
     expires_at: z.string().nullable(),
     schema_version: z.number().optional(),
 })
