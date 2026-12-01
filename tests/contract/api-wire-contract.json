@@ -1617,6 +1617,114 @@
         }
       }
     },
+    "ImportProposalFiledSchema": {
+      "python_model": "app.schemas.code_import.ImportProposalFiledResponse",
+      "authority": "response_model",
+      "endpoints": [
+        "POST /import-proposals"
+      ],
+      "fields": {
+        "counts": {
+          "required": true,
+          "kind": "map",
+          "nullable": false,
+          "item": null
+        },
+        "differences": {
+          "required": false,
+          "kind": "scalar",
+          "nullable": true,
+          "item": null
+        },
+        "expires_at": {
+          "required": true,
+          "kind": "scalar",
+          "nullable": true,
+          "item": null
+        },
+        "id": {
+          "required": true,
+          "kind": "scalar",
+          "nullable": false,
+          "item": null
+        },
+        "kind": {
+          "required": true,
+          "kind": "scalar",
+          "nullable": false,
+          "item": null
+        },
+        "replaced": {
+          "required": true,
+          "kind": "scalar",
+          "nullable": false,
+          "item": null
+        },
+        "review_url": {
+          "required": true,
+          "kind": "scalar",
+          "nullable": false,
+          "item": null
+        },
+        "schema_version": {
+          "required": false,
+          "kind": "scalar",
+          "nullable": false,
+          "item": null
+        },
+        "status": {
+          "required": true,
+          "kind": "scalar",
+          "nullable": false,
+          "item": null
+        }
+      }
+    },
+    "ImportProposalStatusSchema": {
+      "python_model": "app.schemas.code_import.ImportProposalStatusResponse",
+      "authority": "response_model",
+      "endpoints": [
+        "GET /import-proposals/{proposal_id}/status"
+      ],
+      "fields": {
+        "id": {
+          "required": true,
+          "kind": "scalar",
+          "nullable": false,
+          "item": null
+        },
+        "project_id": {
+          "required": true,
+          "kind": "scalar",
+          "nullable": true,
+          "item": null
+        },
+        "review_url": {
+          "required": true,
+          "kind": "scalar",
+          "nullable": false,
+          "item": null
+        },
+        "status": {
+          "required": true,
+          "kind": "scalar",
+          "nullable": false,
+          "item": null
+        },
+        "updated_at": {
+          "required": true,
+          "kind": "scalar",
+          "nullable": false,
+          "item": null
+        },
+        "version": {
+          "required": true,
+          "kind": "scalar",
+          "nullable": true,
+          "item": null
+        }
+      }
+    },
     "IntentDecisionSchema": {
       "python_model": "app.schemas.chat.IntentDecisionResponse",
       "authority": "response_model",

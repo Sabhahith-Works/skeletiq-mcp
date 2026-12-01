@@ -703,6 +703,36 @@ export const FitnessTestsSchema = z.looseObject({
     unavailable: z.string().nullable().optional(),
 })
 
+/** Where an import proposal stands. Only a person moves it off `pending`. */
+const ImportProposalStatusEnum = z.enum(['pending', 'accepted', 'dismissed', 'expired'])
+
+/**
+ * What filing an import proposal returned: the review link a person opens, and the counts. `kind` is
+ * `observation` for a re-scan of a project that already holds the repo; `differences` is then how
+ * many differences it found.
+ */
+export const ImportProposalFiledSchema = z.looseObject({
+    id: z.string(),
+    kind: z.enum(['proposal', 'observation']),
+    status: ImportProposalStatusEnum,
+    replaced: z.boolean(),
+    review_url: z.string(),
+    counts: z.record(z.string(), z.number()),
+    differences: z.number().nullable().optional(),
+    expires_at: z.string().nullable(),
+    schema_version: z.number().optional(),
+})
+
+/** Where a filed import proposal stands, and the project and version it became once accepted. */
+export const ImportProposalStatusSchema = z.looseObject({
+    id: z.string(),
+    status: ImportProposalStatusEnum,
+    review_url: z.string(),
+    project_id: z.string().nullable(),
+    version: z.number().nullable(),
+    updated_at: z.string(),
+})
+
 /** One option of a decision; `rejected_because` is null on the chosen one. */
 const DecisionOptionSchema = z.looseObject({
     id: z.string(),

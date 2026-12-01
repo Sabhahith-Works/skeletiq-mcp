@@ -1,0 +1,421 @@
+{
+  "contract_version": 1,
+  "requests": {
+    "CodeEvidence": {
+      "end_line": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": true,
+        "item": null
+      },
+      "path": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "reason": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": true,
+        "item": null
+      },
+      "start_line": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": true,
+        "item": null
+      },
+      "status": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      }
+    },
+    "ImportCoverage": {
+      "dismissed": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "signals_closed": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "signals_total": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      }
+    },
+    "ImportProposalRequest": {
+      "components": {
+        "required": true,
+        "kind": "list",
+        "nullable": false,
+        "item": "ProposedComponent"
+      },
+      "connections": {
+        "required": false,
+        "kind": "list",
+        "nullable": false,
+        "item": "ProposedConnection"
+      },
+      "coverage": {
+        "required": false,
+        "kind": "object",
+        "nullable": false,
+        "item": "ImportCoverage"
+      },
+      "env_names": {
+        "required": false,
+        "kind": "list",
+        "nullable": false,
+        "item": null
+      },
+      "grouping": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "open_questions": {
+        "required": false,
+        "kind": "list",
+        "nullable": false,
+        "item": "ProposedQuestion"
+      },
+      "repo": {
+        "required": true,
+        "kind": "object",
+        "nullable": false,
+        "item": "RepoRef"
+      },
+      "schema_version": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "skipped_counts": {
+        "required": false,
+        "kind": "map",
+        "nullable": false,
+        "item": null
+      },
+      "target": {
+        "required": false,
+        "kind": "object",
+        "nullable": false,
+        "item": "ImportTarget"
+      },
+      "truncated": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "unit_connections": {
+        "required": false,
+        "kind": "list",
+        "nullable": false,
+        "item": "ScanConnection"
+      },
+      "units": {
+        "required": false,
+        "kind": "list",
+        "nullable": false,
+        "item": "ScanUnit"
+      }
+    },
+    "ImportTarget": {
+      "new_project": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "project_id": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": true,
+        "item": null
+      },
+      "title": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": true,
+        "item": null
+      }
+    },
+    "ProposedComponent": {
+      "description": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": true,
+        "item": null
+      },
+      "evidence": {
+        "required": false,
+        "kind": "list",
+        "nullable": false,
+        "item": "CodeEvidence"
+      },
+      "id": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "name": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "scan_confidence": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "technology": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": true,
+        "item": null
+      },
+      "third_party": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "type": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "unit_keys": {
+        "required": false,
+        "kind": "list",
+        "nullable": false,
+        "item": null
+      }
+    },
+    "ProposedConnection": {
+      "evidence": {
+        "required": false,
+        "kind": "list",
+        "nullable": false,
+        "item": "CodeEvidence"
+      },
+      "is_async": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "key": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "label": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": true,
+        "item": null
+      },
+      "protocol": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": true,
+        "item": null
+      },
+      "scan_confidence": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "signal_key": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": true,
+        "item": null
+      },
+      "source": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "target": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      }
+    },
+    "ProposedQuestion": {
+      "evidence": {
+        "required": false,
+        "kind": "list",
+        "nullable": false,
+        "item": "CodeEvidence"
+      },
+      "key": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "signal_key": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": true,
+        "item": null
+      },
+      "text": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      }
+    },
+    "RepoRef": {
+      "branch": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": true,
+        "item": null
+      },
+      "commit": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": true,
+        "item": null
+      },
+      "key": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "key_source": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "name": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "scope_path": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": true,
+        "item": null
+      }
+    },
+    "ScanConnection": {
+      "evidence": {
+        "required": false,
+        "kind": "list",
+        "nullable": false,
+        "item": "CodeEvidence"
+      },
+      "key": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "protocol": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": true,
+        "item": null
+      },
+      "source": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "target": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      }
+    },
+    "ScanUnit": {
+      "canonical_key": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "evidence": {
+        "required": false,
+        "kind": "list",
+        "nullable": false,
+        "item": "CodeEvidence"
+      },
+      "identity": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "key": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "kind": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "name": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "source": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "state": {
+        "required": true,
+        "kind": "scalar",
+        "nullable": false,
+        "item": null
+      },
+      "technology": {
+        "required": false,
+        "kind": "scalar",
+        "nullable": true,
+        "item": null
+      }
+    }
+  }
+}
