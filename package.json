@@ -27,6 +27,7 @@
   "files": [
     "dist",
     "LICENSE",
+    "THIRD-PARTY-NOTICES.md",
     "README.md"
   ],
   "publishConfig": {
@@ -52,9 +53,12 @@
     "@modelcontextprotocol/client": "^2.0.0",
     "@types/node": "^22.10.0",
     "eslint": "^9.13.0",
+    "ignore": "^5.3.2",
+    "smol-toml": "^1.7.0",
     "tsup": "^8.5.1",
     "typescript": "~5.6.2",
     "typescript-eslint": "^8.11.0",
-    "vitest": "^4.0.18"
+    "vitest": "^4.0.18",
+    "yaml": "^2.9.0"
   }
 }
