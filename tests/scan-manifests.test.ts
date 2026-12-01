@@ -50,6 +50,15 @@ describe('readManifests', () => {
         expect(result.units.find((u) => u.name === 'web')?.technology).toBe('Next.js')
     })
 
+    it('yields an observed Stripe unit for the stripe package', async () => {
+        const root = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'scan-env')
+        const walked = await walkRepo(root)
+        const result = await readManifests(walked.files, (rel) => readRepoFile(root, rel))
+        const stripe = result.units.find((u) => u.key === 'third-party:Stripe')
+        expect(stripe).toMatchObject({ kind: 'external', state: 'observed', name: 'Stripe' })
+        expect(stripe?.evidence).toEqual([{ path: 'package.json', start_line: 8, end_line: 8 }])
+    })
+
     it('treats a package without a start script or framework as a library', async () => {
         const result = await scan('npm', readManifests)
         expect(result.units.some((u) => u.key === 'manifest:services/lib')).toBe(false)

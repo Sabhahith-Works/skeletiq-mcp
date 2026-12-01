@@ -110,6 +110,17 @@ export interface SkippedPath {
     reason: string
 }
 
+/** What an OpenAPI or Swagger file declares about itself. Local: it is never sent. */
+export interface ApiSpec {
+    path: string
+    title: string | null
+    version: string | null
+    server_hosts: string[]
+    path_count: number
+    /** The key of the unit the spec belongs to; null until a unit is attached. */
+    unit_key: string | null
+}
+
 export interface FactSheet {
     schema_version: typeof IMPORT_SCHEMA_VERSION
     repo: RepoRef
@@ -117,6 +128,7 @@ export interface FactSheet {
     connections: ScanConnection[]
     signals: ScanSignal[]
     env_names: string[]
+    api_specs: ApiSpec[]
     skipped: SkippedPath[]
     skipped_counts: Record<string, number>
     truncated: boolean

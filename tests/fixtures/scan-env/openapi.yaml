@@ -1,0 +1,13 @@
+openapi: 3.0.3
+info:
+  title: Shop API
+  version: 1.4.0
+servers:
+  - url: https://api.shop.example.com/v1
+  - url: https://staging.shop.example.com
+  - url: /relative
+  - url: https://{region}.shop.example.com
+paths:
+  /orders: {}
+  /orders/{id}: {}
+  /health: {}

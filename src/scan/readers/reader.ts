@@ -6,7 +6,7 @@
  */
 
 import type { WalkedFile } from '../walk.js'
-import type { ScanConnection, ScanSignal, ScanUnit, SkippedPath } from '../types.js'
+import type { ApiSpec, ScanConnection, ScanSignal, ScanUnit, SkippedPath } from '../types.js'
 
 export interface ReaderSkipped extends SkippedPath {
     /** The line the parse failed on, for an `unparseable` file. */
@@ -20,6 +20,8 @@ export interface ReaderResult {
     connections: ScanConnection[]
     signals: ScanSignal[]
     envNames: string[]
+    /** OpenAPI and Swagger files found, one record per file. */
+    apiSpecs?: ApiSpec[]
     skipped: ReaderSkipped[]
 }
 
@@ -75,4 +77,14 @@ export function usesTemplate(values: unknown[], text: string): boolean {
         }
     }
     return false
+}
+
+/** The 1-based line a `JSON.parse` failure points at, from its message; 1 when it names none. */
+export function jsonErrorLine(error: unknown, text: string): number {
+    const message = error instanceof Error ? error.message : ''
+    const lineMatch = /line (\d+)/.exec(message)
+    if (lineMatch) return Number(lineMatch[1])
+    const posMatch = /position (\d+)/.exec(message)
+    if (posMatch) return text.slice(0, Number(posMatch[1])).split('\n').length
+    return 1
 }

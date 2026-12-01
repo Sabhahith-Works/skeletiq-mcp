@@ -1,0 +1,10 @@
+{
+  "name": "shop",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.0",
+    "stripe": "^14.0.0"
+  }
+}

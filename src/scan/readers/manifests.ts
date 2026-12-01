@@ -4,6 +4,8 @@
  * manifest in it has a start script or depends on a server framework from
  * `FRAMEWORK_DEPENDENCIES`; a manifest with neither is a library and yields no unit. A client
  * library dependency is a `dependency` signal on the unit, never a unit or a store of its own.
+ * A dependency that names a third-party service from `THIRD_PARTY_SERVICES` yields an `observed`
+ * unit keyed `third-party:<service>`, whether or not its directory is a unit.
  * Lockfiles are not read.
  */
 
@@ -12,8 +14,9 @@ import path from 'node:path'
 import { ParseError, parseToml } from '../parsers.js'
 import { classifyDependency, frameworkFor, normalizeDependencyName } from '../rules/technologies.js'
 import type { Ecosystem } from '../rules/technologies.js'
+import { matchDependency } from '../rules/third-party.js'
 import type { LineRef, ScanSignal, ScanUnit } from '../types.js'
-import { emptyResult, errorCode, escapeRegExp, isRecord } from './reader.js'
+import { emptyResult, errorCode, escapeRegExp, isRecord, jsonErrorLine } from './reader.js'
 import type { Reader, ReaderResult } from './reader.js'
 
 const SOURCE = 'manifest'
@@ -61,15 +64,6 @@ function lineOfName(lines: string[], name: string): number {
 /** Replaces each match with the newlines it held, so later line numbers still line up. */
 function blank(text: string, pattern: RegExp): string {
     return text.replace(pattern, (match) => match.replace(/[^\n]/g, ''))
-}
-
-function jsonErrorLine(error: unknown, text: string): number {
-    const message = error instanceof Error ? error.message : ''
-    const lineMatch = /line (\d+)/.exec(message)
-    if (lineMatch) return Number(lineMatch[1])
-    const posMatch = /position (\d+)/.exec(message)
-    if (posMatch) return text.slice(0, Number(posMatch[1])).split('\n').length
-    return 1
 }
 
 function parseNpm(rel: string, text: string, lines: string[]): Parsed {
@@ -260,6 +254,34 @@ export const readManifests: Reader = async (files, read) => {
             result.skipped.push({ path: file.path, reason: 'reader_failed', code: errorCode(error) })
         }
     }
+
+    const thirdParty = new Map<string, ScanUnit>()
+    for (const [, state] of dirs) {
+        for (const manifest of state.manifests) {
+            for (const dep of manifest.dependencies) {
+                const service = matchDependency(manifest.ecosystem, dep.name)
+                if (!service) continue
+                const key = `third-party:${service.name}`
+                const ref: LineRef = { path: manifest.rel, start_line: dep.line, end_line: dep.line }
+                const existing = thirdParty.get(key)
+                if (existing) existing.evidence.push(ref)
+                else {
+                    thirdParty.set(key, {
+                        key,
+                        canonical_key: key,
+                        identity: 'strong',
+                        kind: 'external',
+                        name: service.name,
+                        technology: null,
+                        state: 'observed',
+                        source: SOURCE,
+                        evidence: [ref],
+                    })
+                }
+            }
+        }
+    }
+    result.units.push(...thirdParty.values())
 
     for (const [dir, state] of dirs) {
         const key = `manifest:${dir}`
