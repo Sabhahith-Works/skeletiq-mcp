@@ -1,0 +1,7 @@
+{
+  "name": "shared-lib",
+  "dependencies": {
+    "lodash": "^4.17.0",
+    "redis": "^4.6.0"
+  }
+}

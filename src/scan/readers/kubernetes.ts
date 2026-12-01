@@ -9,6 +9,7 @@ import path from 'node:path'
 import { ParseError, parseYamlDocuments } from '../parsers.js'
 import type { ParsedYaml } from '../parsers.js'
 import type { LineRef, ScanUnit } from '../types.js'
+import { classifyImage } from '../rules/technologies.js'
 import { emptyResult, errorCode, imageName, isRecord, usesTemplate } from './reader.js'
 import type { Reader, ReaderResult } from './reader.js'
 
@@ -146,13 +147,15 @@ export const readKubernetes: Reader = async (files, read) => {
                         }
                     }
                     const key = `k8s:${kind}/${namespace}/${metadata.name}`
+                    const firstImage = containers[0]?.image
+                    const image = typeof firstImage === 'string' ? classifyImage(firstImage) : null
                     pending.unit = {
                         key,
                         canonical_key: key,
                         identity: 'weak',
-                        kind: 'service',
+                        kind: image?.kind ?? 'service',
                         name: metadata.name,
-                        technology: imageName(containers[0]?.image),
+                        technology: image?.technology ?? imageName(firstImage),
                         state: 'declared',
                         source: SOURCE,
                         evidence: [lines],

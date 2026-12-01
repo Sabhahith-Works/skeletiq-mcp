@@ -45,6 +45,11 @@ export function imageName(image: unknown): string | null {
     return name === '' ? null : name
 }
 
+/** The text with every regular-expression metacharacter escaped. */
+export function escapeRegExp(text: string): string {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
 /** A short code for a thrown value: its `code` when it has a string one, else its class name. */
 export function errorCode(error: unknown): string {
     if (isRecord(error) || error instanceof Error) {

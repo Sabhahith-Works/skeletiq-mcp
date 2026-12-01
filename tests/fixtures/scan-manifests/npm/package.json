@@ -1,0 +1,8 @@
+{
+  "name": "shop",
+  "private": true,
+  "workspaces": ["services/*"],
+  "scripts": {
+    "start": "npm run start -w services/api"
+  }
+}

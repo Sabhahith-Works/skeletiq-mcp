@@ -86,6 +86,14 @@ describe('readCompose', () => {
         expect(result.units.map((u) => u.name).sort()).toEqual(['a', 'b', 'c'])
     })
 
+    it('names a postgres image as a database called PostgreSQL', async () => {
+        await put('docker-compose.yml', BASIC)
+        const result = await run()
+        const db = result.units.find((u) => u.name === 'db')
+        expect(db?.kind).toBe('database')
+        expect(db?.technology).toBe('PostgreSQL')
+    })
+
     it('cites the lines of each service block', async () => {
         await put('docker-compose.yml', BASIC)
         const result = await run()

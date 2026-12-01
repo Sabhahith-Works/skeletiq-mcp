@@ -1,0 +1,6 @@
+[project]
+name = "billing"
+dependencies = [
+  "fastapi>=0.110",
+  "asyncpg",
+]

@@ -1,0 +1,232 @@
+/**
+ * The technology rule table: which container images and client libraries name a known store,
+ * queue, gateway or framework. It is data; the functions below only look names up.
+ *
+ * Both sides of a comparison are normalized the same way: lower-cased, with the registry host,
+ * the tag and the digest removed from an image, and with PyPI names folded (`-`, `_` and `.`
+ * are one character).
+ */
+
+import type { UnitKind } from '../types.js'
+
+export type Ecosystem = 'npm' | 'pypi' | 'go' | 'maven'
+
+export interface Classification {
+    kind: UnitKind
+    technology: string
+}
+
+interface ImageRule extends Classification {
+    /** Normalized image names (no registry, no tag) that mean this technology. */
+    images: string[]
+}
+
+export const IMAGE_RULES: ImageRule[] = [
+    {
+        kind: 'database',
+        technology: 'PostgreSQL',
+        images: ['postgres', 'postgresql', 'bitnami/postgresql', 'postgis/postgis', 'timescale/timescaledb', 'supabase/postgres'],
+    },
+    { kind: 'database', technology: 'MySQL', images: ['mysql', 'bitnami/mysql', 'mysql/mysql-server'] },
+    { kind: 'database', technology: 'MariaDB', images: ['mariadb', 'bitnami/mariadb'] },
+    { kind: 'database', technology: 'MongoDB', images: ['mongo', 'mongodb', 'bitnami/mongodb', 'mongodb/mongodb-community-server'] },
+    { kind: 'cache', technology: 'Redis', images: ['redis', 'bitnami/redis', 'redis/redis-stack', 'redis/redis-stack-server', 'valkey/valkey'] },
+    { kind: 'cache', technology: 'Memcached', images: ['memcached', 'bitnami/memcached'] },
+    { kind: 'queue', technology: 'RabbitMQ', images: ['rabbitmq', 'bitnami/rabbitmq'] },
+    {
+        kind: 'queue',
+        technology: 'Kafka',
+        images: ['kafka', 'apache/kafka', 'bitnami/kafka', 'confluentinc/cp-kafka', 'redpandadata/redpanda'],
+    },
+    { kind: 'queue', technology: 'NATS', images: ['nats', 'bitnami/nats'] },
+    {
+        kind: 'database',
+        technology: 'Elasticsearch',
+        images: ['elasticsearch', 'elastic/elasticsearch', 'docker.elastic.co/elasticsearch/elasticsearch', 'bitnami/elasticsearch'],
+    },
+    { kind: 'database', technology: 'OpenSearch', images: ['opensearchproject/opensearch', 'opensearch', 'bitnami/opensearch'] },
+    { kind: 'storage', technology: 'MinIO', images: ['minio/minio', 'minio', 'bitnami/minio'] },
+    { kind: 'gateway', technology: 'NGINX', images: ['nginx', 'bitnami/nginx', 'nginxinc/nginx-unprivileged'] },
+    { kind: 'gateway', technology: 'Traefik', images: ['traefik'] },
+    { kind: 'gateway', technology: 'Envoy', images: ['envoyproxy/envoy', 'envoy'] },
+    { kind: 'database', technology: 'ClickHouse', images: ['clickhouse/clickhouse-server', 'clickhouse-server', 'yandex/clickhouse-server'] },
+    { kind: 'database', technology: 'Cassandra', images: ['cassandra', 'bitnami/cassandra'] },
+    { kind: 'database', technology: 'DynamoDB Local', images: ['amazon/dynamodb-local'] },
+    { kind: 'service', technology: 'LocalStack', images: ['localstack/localstack'] },
+    { kind: 'service', technology: 'ZooKeeper', images: ['zookeeper', 'bitnami/zookeeper', 'confluentinc/cp-zookeeper'] },
+]
+
+interface DependencyRule extends Classification {
+    npm?: string[]
+    pypi?: string[]
+    go?: string[]
+    maven?: string[]
+}
+
+/** Client libraries: a dependency on one is a signal that the unit talks to this technology. */
+export const DEPENDENCY_RULES: DependencyRule[] = [
+    {
+        kind: 'database',
+        technology: 'PostgreSQL',
+        npm: ['pg', 'postgres', 'pg-promise'],
+        pypi: ['psycopg', 'psycopg2', 'psycopg2-binary', 'asyncpg'],
+        go: ['github.com/lib/pq', 'github.com/jackc/pgx/v5', 'github.com/jackc/pgx/v4'],
+        maven: ['postgresql'],
+    },
+    {
+        kind: 'database',
+        technology: 'MySQL',
+        npm: ['mysql', 'mysql2'],
+        pypi: ['mysqlclient', 'pymysql', 'mysql-connector-python', 'aiomysql'],
+        go: ['github.com/go-sql-driver/mysql'],
+        maven: ['mysql-connector-java', 'mysql-connector-j'],
+    },
+    { kind: 'database', technology: 'MongoDB', npm: ['mongodb', 'mongoose'], pypi: ['pymongo', 'motor'], go: ['go.mongodb.org/mongo-driver'] },
+    {
+        kind: 'cache',
+        technology: 'Redis',
+        npm: ['redis', 'ioredis'],
+        pypi: ['redis', 'aioredis'],
+        go: ['github.com/redis/go-redis/v9', 'github.com/go-redis/redis/v8'],
+        maven: ['jedis', 'lettuce-core', 'spring-boot-starter-data-redis'],
+    },
+    { kind: 'cache', technology: 'Memcached', npm: ['memcached'], pypi: ['pymemcache', 'python-memcached'], go: ['github.com/bradfitz/gomemcache/memcache'] },
+    {
+        kind: 'queue',
+        technology: 'RabbitMQ',
+        npm: ['amqplib'],
+        pypi: ['pika', 'aio-pika'],
+        go: ['github.com/rabbitmq/amqp091-go'],
+        maven: ['amqp-client', 'spring-boot-starter-amqp'],
+    },
+    {
+        kind: 'queue',
+        technology: 'Kafka',
+        npm: ['kafkajs', 'node-rdkafka'],
+        pypi: ['kafka-python', 'aiokafka', 'confluent-kafka'],
+        go: ['github.com/segmentio/kafka-go', 'github.com/ibm/sarama'],
+        maven: ['kafka-clients', 'spring-kafka'],
+    },
+    { kind: 'queue', technology: 'NATS', npm: ['nats'], pypi: ['nats-py'], go: ['github.com/nats-io/nats.go'] },
+    {
+        kind: 'database',
+        technology: 'Elasticsearch',
+        npm: ['@elastic/elasticsearch'],
+        pypi: ['elasticsearch'],
+        go: ['github.com/elastic/go-elasticsearch/v8'],
+    },
+    { kind: 'storage', technology: 'MinIO', npm: ['minio'], pypi: ['minio'], go: ['github.com/minio/minio-go/v7'] },
+]
+
+/** Server frameworks: a unit is a deployable service when it depends on one. */
+export const FRAMEWORK_DEPENDENCIES: Record<Ecosystem, Record<string, string>> = {
+    npm: {
+        express: 'Express',
+        fastify: 'Fastify',
+        koa: 'Koa',
+        '@hapi/hapi': 'hapi',
+        '@nestjs/core': 'NestJS',
+        next: 'Next.js',
+        nuxt: 'Nuxt',
+        hono: 'Hono',
+        '@remix-run/node': 'Remix',
+    },
+    pypi: {
+        fastapi: 'FastAPI',
+        flask: 'Flask',
+        django: 'Django',
+        starlette: 'Starlette',
+        aiohttp: 'aiohttp',
+        celery: 'Celery',
+    },
+    go: {
+        'github.com/gin-gonic/gin': 'Gin',
+        'github.com/labstack/echo/v4': 'Echo',
+        'github.com/gofiber/fiber/v2': 'Fiber',
+        'github.com/go-chi/chi/v5': 'chi',
+    },
+    maven: {
+        'spring-boot-starter-web': 'Spring Boot',
+        'spring-boot-starter-webflux': 'Spring WebFlux',
+        'quarkus-resteasy': 'Quarkus',
+        'micronaut-http-server-netty': 'Micronaut',
+    },
+}
+
+/** A dependency name as the tables compare it. */
+export function normalizeDependencyName(ecosystem: Ecosystem, name: string): string {
+    const lower = name.trim().toLowerCase()
+    return ecosystem === 'pypi' ? lower.replace(/[-_.]+/g, '-') : lower
+}
+
+/** An image reference as the table compares it: no digest, tag or registry host, lower-cased. */
+export function normalizeImage(image: string): string {
+    let name = image.trim().toLowerCase().split('@')[0] ?? ''
+    const slash = name.lastIndexOf('/')
+    const colon = name.indexOf(':', slash + 1)
+    if (colon !== -1) name = name.slice(0, colon)
+    const parts = name.split('/')
+    if (parts.length > 1) {
+        const first = parts[0] ?? ''
+        if (first.includes('.') || first.includes(':') || first === 'localhost') parts.shift()
+    }
+    name = parts.join('/')
+    if (name.startsWith('library/')) name = name.slice('library/'.length)
+    return name
+}
+
+const IMAGE_INDEX = new Map<string, Classification>()
+for (const rule of IMAGE_RULES) {
+    for (const image of rule.images) {
+        const normalized = normalizeImage(image)
+        if (!IMAGE_INDEX.has(normalized)) IMAGE_INDEX.set(normalized, { kind: rule.kind, technology: rule.technology })
+    }
+}
+
+const ECOSYSTEMS: Ecosystem[] = ['npm', 'pypi', 'go', 'maven']
+
+const DEPENDENCY_INDEX: Record<Ecosystem, Map<string, Classification>> = {
+    npm: new Map(),
+    pypi: new Map(),
+    go: new Map(),
+    maven: new Map(),
+}
+for (const rule of DEPENDENCY_RULES) {
+    for (const ecosystem of ECOSYSTEMS) {
+        for (const name of rule[ecosystem] ?? []) {
+            const key = normalizeDependencyName(ecosystem, name)
+            if (!DEPENDENCY_INDEX[ecosystem].has(key)) {
+                DEPENDENCY_INDEX[ecosystem].set(key, { kind: rule.kind, technology: rule.technology })
+            }
+        }
+    }
+}
+
+const FRAMEWORK_INDEX: Record<Ecosystem, Map<string, string>> = {
+    npm: new Map(),
+    pypi: new Map(),
+    go: new Map(),
+    maven: new Map(),
+}
+for (const ecosystem of ECOSYSTEMS) {
+    for (const [name, technology] of Object.entries(FRAMEWORK_DEPENDENCIES[ecosystem])) {
+        FRAMEWORK_INDEX[ecosystem].set(normalizeDependencyName(ecosystem, name), technology)
+    }
+}
+
+/** The kind and technology an image names, or null for an image the table does not know. */
+export function classifyImage(image: string): Classification | null {
+    const found = IMAGE_INDEX.get(normalizeImage(image))
+    return found ? { ...found } : null
+}
+
+/** The kind and technology a client-library dependency names, or null when it is not one. */
+export function classifyDependency(ecosystem: Ecosystem, name: string): Classification | null {
+    const found = DEPENDENCY_INDEX[ecosystem].get(normalizeDependencyName(ecosystem, name))
+    return found ? { ...found } : null
+}
+
+/** The framework a dependency names, or null when it is not a listed server framework. */
+export function frameworkFor(ecosystem: Ecosystem, name: string): string | null {
+    return FRAMEWORK_INDEX[ecosystem].get(normalizeDependencyName(ecosystem, name)) ?? null
+}

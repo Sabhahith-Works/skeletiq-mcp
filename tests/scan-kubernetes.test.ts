@@ -89,6 +89,17 @@ describe('readKubernetes', () => {
         expect(JSON.stringify(result)).not.toContain('secretvalue')
     })
 
+    it('names a postgres image as a database called PostgreSQL', async () => {
+        await put(
+            'db.yaml',
+            'apiVersion: apps/v1\nkind: StatefulSet\nmetadata:\n  name: db\nspec:\n  template:\n    spec:\n      containers:\n        - name: db\n          image: postgres:16-alpine\n',
+        )
+        const result = await run()
+        const db = result.units.find((u) => u.name === 'db')
+        expect(db?.kind).toBe('database')
+        expect(db?.technology).toBe('PostgreSQL')
+    })
+
     it('does not add a unit for a Service', async () => {
         await put('svc.yaml', MULTI)
         const result = await run()

@@ -1,0 +1,9 @@
+[project]
+name = "both"
+dependencies = [
+  "fastapi>=0.110",
+]
+
+[tool.poetry.dependencies]
+python = "^3.12"
+FastAPI = "^0.110"

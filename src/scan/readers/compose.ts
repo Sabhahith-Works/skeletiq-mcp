@@ -9,17 +9,14 @@ import path from 'node:path'
 import { ParseError, parseYamlDocuments } from '../parsers.js'
 import type { ParsedYaml } from '../parsers.js'
 import type { LineRef, ScanConnection, ScanSignal, ScanUnit } from '../types.js'
+import { classifyImage } from '../rules/technologies.js'
 import { isEnvTemplate } from '../walk.js'
-import { emptyResult, errorCode, imageName, isRecord, usesTemplate } from './reader.js'
+import { emptyResult, errorCode, escapeRegExp, imageName, isRecord, usesTemplate } from './reader.js'
 import type { Reader, ReaderResult } from './reader.js'
 
 const COMPOSE_FILE = /^(docker-)?compose.*\.ya?ml$/i
 const SOURCE = 'compose'
 const KEY_SCAN_LINES = 5
-
-function escapeRegExp(text: string): string {
-    return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
 
 function isComposeFile(rel: string): boolean {
     return COMPOSE_FILE.test(path.posix.basename(rel))
@@ -181,13 +178,14 @@ export const readCompose: Reader = async (files, read) => {
                     if (!evidence) continue
                     const body = isRecord(service) ? service : {}
                     const unitKey = `compose:${name}`
+                    const image = typeof body.image === 'string' ? classifyImage(body.image) : null
                     units.push({
                         key: unitKey,
                         canonical_key: unitKey,
                         identity: 'weak',
-                        kind: 'service',
+                        kind: image?.kind ?? 'service',
                         name,
-                        technology: imageName(body.image),
+                        technology: image?.technology ?? imageName(body.image),
                         state: 'declared',
                         source: SOURCE,
                         evidence: [evidence],
