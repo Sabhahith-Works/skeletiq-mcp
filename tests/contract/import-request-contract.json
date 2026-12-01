@@ -1,36 +1,76 @@
 {
   "contract_version": 1,
+  "constants": {
+    "IMPORT_SCHEMA_VERSION": 1,
+    "MAX_IMPORT_COMPONENTS": 200,
+    "MAX_IMPORT_CONNECTIONS": 500,
+    "MAX_IMPORT_DECISIONS": 600,
+    "MAX_IMPORT_ENV_NAMES": 500,
+    "MAX_IMPORT_EVIDENCE": 5,
+    "MAX_IMPORT_PAYLOAD_BYTES": 900000,
+    "MAX_IMPORT_QUESTIONS": 100,
+    "MAX_IMPORT_SKIP_REASONS": 100,
+    "MAX_IMPORT_UNITS": 400,
+    "MAX_IMPORT_UNIT_CONNECTIONS": 1000,
+    "MAX_IMPORT_UNIT_KEYS_PER_COMPONENT": 50
+  },
   "requests": {
     "CodeEvidence": {
       "end_line": {
         "required": false,
         "kind": "scalar",
         "nullable": true,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "ge": 1
+        },
+        "item_limits": {}
       },
       "path": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 512
+        },
+        "item_limits": {}
       },
       "reason": {
         "required": false,
         "kind": "scalar",
         "nullable": true,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 200
+        },
+        "item_limits": {}
       },
       "start_line": {
         "required": false,
         "kind": "scalar",
         "nullable": true,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "ge": 1
+        },
+        "item_limits": {}
       },
       "status": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": [
+          "verified",
+          "failed"
+        ],
+        "limits": {},
+        "item_limits": {}
       }
     },
     "ImportCoverage": {
@@ -38,19 +78,34 @@
         "required": false,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "ge": 0
+        },
+        "item_limits": {}
       },
       "signals_closed": {
         "required": false,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "ge": 0
+        },
+        "item_limits": {}
       },
       "signals_total": {
         "required": false,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "ge": 0
+        },
+        "item_limits": {}
       }
     },
     "ImportProposalRequest": {
@@ -58,79 +113,143 @@
         "required": true,
         "kind": "list",
         "nullable": false,
-        "item": "ProposedComponent"
+        "item": "ProposedComponent",
+        "enum": null,
+        "limits": {
+          "max_length": 200,
+          "min_length": 1
+        },
+        "item_limits": {}
       },
       "connections": {
         "required": false,
         "kind": "list",
         "nullable": false,
-        "item": "ProposedConnection"
+        "item": "ProposedConnection",
+        "enum": null,
+        "limits": {
+          "max_length": 500
+        },
+        "item_limits": {}
       },
       "coverage": {
         "required": false,
         "kind": "object",
         "nullable": false,
-        "item": "ImportCoverage"
+        "item": "ImportCoverage",
+        "enum": null,
+        "limits": {},
+        "item_limits": {}
       },
       "env_names": {
         "required": false,
         "kind": "list",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 500
+        },
+        "item_limits": {
+          "max_length": 255,
+          "min_length": 1
+        }
       },
       "grouping": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": [
+          "agent",
+          "scan_only"
+        ],
+        "limits": {},
+        "item_limits": {}
       },
       "open_questions": {
         "required": false,
         "kind": "list",
         "nullable": false,
-        "item": "ProposedQuestion"
+        "item": "ProposedQuestion",
+        "enum": null,
+        "limits": {
+          "max_length": 100
+        },
+        "item_limits": {}
       },
       "repo": {
         "required": true,
         "kind": "object",
         "nullable": false,
-        "item": "RepoRef"
+        "item": "RepoRef",
+        "enum": null,
+        "limits": {},
+        "item_limits": {}
       },
       "schema_version": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": [
+          1
+        ],
+        "limits": {},
+        "item_limits": {}
       },
       "skipped_counts": {
         "required": false,
         "kind": "map",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 100
+        },
+        "item_limits": {
+          "ge": 0
+        }
       },
       "target": {
         "required": false,
         "kind": "object",
         "nullable": false,
-        "item": "ImportTarget"
+        "item": "ImportTarget",
+        "enum": null,
+        "limits": {},
+        "item_limits": {}
       },
       "truncated": {
         "required": false,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {},
+        "item_limits": {}
       },
       "unit_connections": {
         "required": false,
         "kind": "list",
         "nullable": false,
-        "item": "ScanConnection"
+        "item": "ScanConnection",
+        "enum": null,
+        "limits": {
+          "max_length": 1000
+        },
+        "item_limits": {}
       },
       "units": {
         "required": false,
         "kind": "list",
         "nullable": false,
-        "item": "ScanUnit"
+        "item": "ScanUnit",
+        "enum": null,
+        "limits": {
+          "max_length": 400
+        },
+        "item_limits": {}
       }
     },
     "ImportTarget": {
@@ -138,19 +257,30 @@
         "required": false,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {},
+        "item_limits": {}
       },
       "project_id": {
         "required": false,
         "kind": "scalar",
         "nullable": true,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {},
+        "item_limits": {}
       },
       "title": {
         "required": false,
         "kind": "scalar",
         "nullable": true,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 255
+        },
+        "item_limits": {}
       }
     },
     "ProposedComponent": {
@@ -158,55 +288,112 @@
         "required": false,
         "kind": "scalar",
         "nullable": true,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 600
+        },
+        "item_limits": {}
       },
       "evidence": {
         "required": false,
         "kind": "list",
         "nullable": false,
-        "item": "CodeEvidence"
+        "item": "CodeEvidence",
+        "enum": null,
+        "limits": {
+          "max_length": 5
+        },
+        "item_limits": {}
       },
       "id": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 200,
+          "pattern": "^imp_[a-z0-9_]+$"
+        },
+        "item_limits": {}
       },
       "name": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 255,
+          "min_length": 1
+        },
+        "item_limits": {}
       },
       "scan_confidence": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": [
+          "declared",
+          "observed",
+          "proposed"
+        ],
+        "limits": {},
+        "item_limits": {}
       },
       "technology": {
         "required": false,
         "kind": "scalar",
         "nullable": true,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 255
+        },
+        "item_limits": {}
       },
       "third_party": {
         "required": false,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {},
+        "item_limits": {}
       },
       "type": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": [
+          "service",
+          "database",
+          "cache",
+          "queue",
+          "cdn",
+          "gateway",
+          "storage",
+          "external"
+        ],
+        "limits": {},
+        "item_limits": {}
       },
       "unit_keys": {
         "required": false,
         "kind": "list",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 50
+        },
+        "item_limits": {
+          "max_length": 512,
+          "min_length": 1
+        }
       }
     },
     "ProposedConnection": {
@@ -214,55 +401,103 @@
         "required": false,
         "kind": "list",
         "nullable": false,
-        "item": "CodeEvidence"
+        "item": "CodeEvidence",
+        "enum": null,
+        "limits": {
+          "max_length": 5
+        },
+        "item_limits": {}
       },
       "is_async": {
         "required": false,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {},
+        "item_limits": {}
       },
       "key": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 512,
+          "min_length": 1
+        },
+        "item_limits": {}
       },
       "label": {
         "required": false,
         "kind": "scalar",
         "nullable": true,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 255
+        },
+        "item_limits": {}
       },
       "protocol": {
         "required": false,
         "kind": "scalar",
         "nullable": true,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 64
+        },
+        "item_limits": {}
       },
       "scan_confidence": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": [
+          "declared",
+          "anchored",
+          "proposed"
+        ],
+        "limits": {},
+        "item_limits": {}
       },
       "signal_key": {
         "required": false,
         "kind": "scalar",
         "nullable": true,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 512
+        },
+        "item_limits": {}
       },
       "source": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 200,
+          "min_length": 1
+        },
+        "item_limits": {}
       },
       "target": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 200,
+          "min_length": 1
+        },
+        "item_limits": {}
       }
     },
     "ProposedQuestion": {
@@ -270,25 +505,47 @@
         "required": false,
         "kind": "list",
         "nullable": false,
-        "item": "CodeEvidence"
+        "item": "CodeEvidence",
+        "enum": null,
+        "limits": {
+          "max_length": 5
+        },
+        "item_limits": {}
       },
       "key": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 512,
+          "min_length": 1
+        },
+        "item_limits": {}
       },
       "signal_key": {
         "required": false,
         "kind": "scalar",
         "nullable": true,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 512
+        },
+        "item_limits": {}
       },
       "text": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 500,
+          "min_length": 1
+        },
+        "item_limits": {}
       }
     },
     "RepoRef": {
@@ -296,37 +553,69 @@
         "required": false,
         "kind": "scalar",
         "nullable": true,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 255
+        },
+        "item_limits": {}
       },
       "commit": {
         "required": false,
         "kind": "scalar",
         "nullable": true,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 64
+        },
+        "item_limits": {}
       },
       "key": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "pattern": "^[A-Za-z0-9._/-]{1,255}$"
+        },
+        "item_limits": {}
       },
       "key_source": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": [
+          "remote",
+          "folder"
+        ],
+        "limits": {},
+        "item_limits": {}
       },
       "name": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 255,
+          "min_length": 1
+        },
+        "item_limits": {}
       },
       "scope_path": {
         "required": false,
         "kind": "scalar",
         "nullable": true,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 512
+        },
+        "item_limits": {}
       }
     },
     "ScanConnection": {
@@ -334,31 +623,59 @@
         "required": false,
         "kind": "list",
         "nullable": false,
-        "item": "CodeEvidence"
+        "item": "CodeEvidence",
+        "enum": null,
+        "limits": {
+          "max_length": 5
+        },
+        "item_limits": {}
       },
       "key": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 512,
+          "min_length": 1
+        },
+        "item_limits": {}
       },
       "protocol": {
         "required": false,
         "kind": "scalar",
         "nullable": true,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 64
+        },
+        "item_limits": {}
       },
       "source": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 512,
+          "min_length": 1
+        },
+        "item_limits": {}
       },
       "target": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 512,
+          "min_length": 1
+        },
+        "item_limits": {}
       }
     },
     "ScanUnit": {
@@ -366,55 +683,113 @@
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 512,
+          "min_length": 1
+        },
+        "item_limits": {}
       },
       "evidence": {
         "required": false,
         "kind": "list",
         "nullable": false,
-        "item": "CodeEvidence"
+        "item": "CodeEvidence",
+        "enum": null,
+        "limits": {
+          "max_length": 5
+        },
+        "item_limits": {}
       },
       "identity": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": [
+          "strong",
+          "weak"
+        ],
+        "limits": {},
+        "item_limits": {}
       },
       "key": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 512,
+          "min_length": 1
+        },
+        "item_limits": {}
       },
       "kind": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": [
+          "service",
+          "database",
+          "cache",
+          "queue",
+          "cdn",
+          "gateway",
+          "storage",
+          "external"
+        ],
+        "limits": {},
+        "item_limits": {}
       },
       "name": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 255,
+          "min_length": 1
+        },
+        "item_limits": {}
       },
       "source": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 64,
+          "min_length": 1
+        },
+        "item_limits": {}
       },
       "state": {
         "required": true,
         "kind": "scalar",
         "nullable": false,
-        "item": null
+        "item": null,
+        "enum": [
+          "declared",
+          "observed"
+        ],
+        "limits": {},
+        "item_limits": {}
       },
       "technology": {
         "required": false,
         "kind": "scalar",
         "nullable": true,
-        "item": null
+        "item": null,
+        "enum": null,
+        "limits": {
+          "max_length": 255
+        },
+        "item_limits": {}
       }
     }
   }
