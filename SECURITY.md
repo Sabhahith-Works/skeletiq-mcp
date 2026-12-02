@@ -29,10 +29,13 @@ It sends that token to exactly one destination: the SkeletIQ API at `SKELETIQ_AP
 defaults to `https://api.skeletiq.com`. There is no other network call in the package, and no
 telemetry.
 
-It **does not touch your filesystem and starts no processes**. There is no `node:fs` import and no
-`child_process` import anywhere in `src/` — so it reads no source, writes no files, and caches
-nothing to disk. When the docs describe a brief being written into your repository's `AGENTS.md`,
-that is your coding agent writing it, using text this server returned.
+It **starts no processes and writes no files**: there is no `child_process` import anywhere in
+`src/`, and the only filesystem calls are reads (`src/lib/evidence.ts`). It reads a file only when
+your agent cites that file as evidence for a drift check or a decision request, only inside the
+repository root, and only up to 1 MB. For each citation it sends the path and whether the cited
+text or symbol was found, never the file's text. When the docs describe a brief being written into
+your repository's `AGENTS.md`, that is your coding agent writing it, using text this server
+returned.
 
 ## Scoping the token you give it
 
