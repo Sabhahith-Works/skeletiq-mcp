@@ -573,7 +573,7 @@
           "required": false,
           "kind": "list",
           "nullable": true,
-          "item": "CodeEvidence"
+          "item": "StoredCodeEvidence"
         },
         "field_owners": {
           "required": false,
@@ -696,7 +696,7 @@
           "required": false,
           "kind": "list",
           "nullable": true,
-          "item": "CodeEvidence"
+          "item": "StoredCodeEvidence"
         },
         "field_owners": {
           "required": false,
