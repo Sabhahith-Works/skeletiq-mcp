@@ -1,5 +1,5 @@
 /**
- * The server: six tools, and the paragraph that tells a host what they are for.
+ * The server: nine tools, and the paragraph that tells a host what they are for.
  *
  * `instructions` is the discovery surface. Most hosts prepend it to the system prompt, so it is
  * the one place to state the rules that are not visible from any single tool's description — the
@@ -18,6 +18,8 @@ import { registerCritique } from './tools/critique.js'
 import { registerGenerate } from './tools/generate.js'
 import { registerGetDesign } from './tools/get-design.js'
 import { registerListProjects } from './tools/list-projects.js'
+import { registerProposeImport } from './tools/propose-import.js'
+import { registerScanRepo } from './tools/scan-repo.js'
 
 const INSTRUCTIONS = `SkeletIQ holds the system architecture this codebase is meant to implement: its components, \
 how they connect, what was decided and why, and what is still an open question. It is the design's \
@@ -47,6 +49,9 @@ server, and that is deliberate.
 
 Report what you build with check_drift, and declare covers when this repository implements only part \
 of the design — otherwise every component built elsewhere is reported to you as missing.
+
+To bring an existing codebase in, call scan_repo, close its worklist by reading the code, show the \
+person the dry run from propose_import, and send only when the person says so.
 
 Designing costs the account holder credits and takes minutes. Read before you generate.`
 
@@ -93,6 +98,8 @@ function buildServer(client: SkeletiqClient, resolver: DesignResolver): McpServe
     registerCritique(server, client)
     registerCheckDrift(server, client, resolver)
     registerRequestDecisionChange(server, client, resolver)
+    registerScanRepo(server)
+    registerProposeImport(server, client, resolver)
 
     return server
 }
