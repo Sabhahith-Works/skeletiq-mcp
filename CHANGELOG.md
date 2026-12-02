@@ -9,6 +9,11 @@ new version.
 
 ## [Unreleased]
 
+### Changed
+
+- `SECURITY.md` and the README now state which files `scan_repo` and `propose_import` read, the one file written (`.skeletiq/scan.lock.json`, only after a send), what a proposal carries and never carries, and the secret check before a send.
+- The missing-token message names the `import` scope.
+
 ## [0.7.2] — 2026-11-13
 
 ### Fixed

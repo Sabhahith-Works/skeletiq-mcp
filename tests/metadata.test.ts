@@ -44,7 +44,7 @@ describe('publish metadata', () => {
 
     it('keeps server.json out of the published tarball', () => {
         // It is registry metadata, not something a consumer installs.
-        expect(pkg.files).toEqual(['dist', 'LICENSE', 'README.md'])
+        expect(pkg.files).toEqual(['dist', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md'])
     })
 
     it('declares both environment variables the server actually reads', () => {
@@ -100,5 +100,14 @@ describe('the source the package points at', () => {
         // trusted.
         expect(serverRepo!.source).toBe('github')
         expect(serverRepo!.id).toMatch(/^\d+$/)
+    })
+})
+
+describe('SECURITY.md', () => {
+    const security = readFileSync(fileURLToPath(new URL('../SECURITY.md', import.meta.url)), 'utf8')
+
+    it('no longer says the server does not touch the filesystem, and names the lockfile path', () => {
+        expect(security).not.toContain('does not touch your filesystem')
+        expect(security).toContain('.skeletiq/scan.lock.json')
     })
 })

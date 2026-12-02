@@ -44,7 +44,8 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
         throw new ConfigError(
             'SKELETIQ_API_KEY is not set. Create a token in SkeletIQ under Settings → Agent access ' +
                 'and put it in this server\'s env. It needs the "read" scope at minimum; add "generate" ' +
-                'to let the agent create designs and "report" to let it check drift.',
+                'to let the agent create designs, "report" to let it check drift and "import" to let it ' +
+                'propose an existing codebase as a design.',
         )
     }
     if (!apiKey.startsWith(TOKEN_PREFIX)) {

@@ -67,6 +67,9 @@ A token grants only what you tick. The server's tools need:
 | `read` | Projects, designs, briefs, build order, readiness, gaps, jobs | `list_projects`, `get_design`, `get_generation_status` |
 | `generate` | Running generations — **that spends credits** — and payload critique, which is free | `generate_architecture`, `critique_architecture` |
 | `report` | Recording what got built, and asking a person to change a decision. **Needs `read` as well** | `check_drift`, `request_decision_change` |
+| `import` | Sending a scan of your repo as a proposed design, which a person must accept in SkeletIQ | `propose_import` |
+
+`scan_repo` needs no scope: it runs on your machine, sends nothing and writes nothing.
 
 `read` alone is a good starting point: the agent can orient and build, but cannot spend anything.
 
@@ -93,6 +96,18 @@ change your provider keys, see billing, or delete your account, whatever scopes 
 | `critique_architecture` | Check a design against SkeletIQ's rules. Deterministic, free, stores nothing. Tell it the `domain` and the `exposure`. |
 | `check_drift` | Report what you built; hear what is missing, half done, or not in the design. |
 | `request_decision_change` | Ask a person to change a design decision, or poll a request you filed. A person on the project reviews it in To-do; nothing changes until they accept. |
+| `scan_repo` | Scan the repo on your machine for the parts and connections its files declare. Sends nothing, writes nothing, needs no scope. |
+| `propose_import` | Build a proposed design from a fresh scan. A dry run by default; it sends only when called again with the digest the dry run returned. Needs the `import` scope. |
+
+## Import an existing codebase
+
+1. `scan_repo(repo_root)` reads the files that declare your system, locally, and returns a preview and a worklist of connections to confirm by reading the code. Pass `scope_path` to scan one directory of a larger repo.
+2. `propose_import` with no `confirm_digest` is a dry run: it returns a summary and a digest, and the agent shows you what would be sent.
+3. When you say so, `propose_import` is called again with `confirm_digest` set to that digest. The proposal is filed, and you accept it in SkeletIQ; nothing changes before that.
+
+To keep files or directories out of a scan, list them in `.skeletiq/import-ignore`, in `.gitignore` syntax. `.gitignore` is honoured as well.
+
+After a send, `.skeletiq/scan.lock.json` is written in your repo. It records a hash of each cited line range and how each connection was settled, so a later scan can tell which citations have changed. It is never sent. What is read, written and sent is set out in [SECURITY.md](./SECURITY.md).
 
 ## How a session goes
 
