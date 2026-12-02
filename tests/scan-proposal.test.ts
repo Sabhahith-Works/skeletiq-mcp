@@ -319,6 +319,56 @@ describe('the proposal', () => {
         expect(built.request.connections).toHaveLength(500)
     })
 
+    it('a signal resolved past the limit and then onto a declared pair stays open', async () => {
+        const fact = sheet({
+            units: [...manyUnits(24), unit('z')],
+            connections: allPairs(24).slice(0, 500),
+            signals: [signal('u0', 'Z_HOST')],
+        })
+        const key = fact.signals[0]!.key
+        const refs = [{ path: 'docker-compose.yml', start_line: 1, end_line: 2 }]
+        const built = await buildProposal(root, fact, {
+            grouping: 'agent',
+            components: [],
+            resolutions: [
+                { signal_key: key, kind: 'connection', target_unit_key: 'compose:z', target_refs: refs },
+                { signal_key: key, kind: 'connection', target_unit_key: 'compose:u1', target_refs: refs },
+            ],
+        })
+        expect(built.problems).toEqual([
+            `Signal ${key} was resolved twice; only the first counts.`,
+            '1 resolved connections were not sent (the limit is 500); their signals stay open questions.',
+        ])
+        expect(built.lock.resolutions[key]).toEqual({ kind: 'open_question' })
+        expect(built.request.coverage!.signals_closed).toBe(0)
+        expect(built.request.open_questions).toHaveLength(1)
+        expect(built.request.connections).toHaveLength(500)
+        expect(capProblems(built.request)).toEqual([])
+    })
+
+    it('a signal resolved onto a declared pair and then past the limit is closed', async () => {
+        const fact = sheet({
+            units: [...manyUnits(24), unit('z')],
+            connections: allPairs(24).slice(0, 500),
+            signals: [signal('u0', 'Z_HOST')],
+        })
+        const key = fact.signals[0]!.key
+        const refs = [{ path: 'docker-compose.yml', start_line: 1, end_line: 2 }]
+        const built = await buildProposal(root, fact, {
+            grouping: 'agent',
+            components: [],
+            resolutions: [
+                { signal_key: key, kind: 'connection', target_unit_key: 'compose:u1', target_refs: refs },
+                { signal_key: key, kind: 'connection', target_unit_key: 'compose:z', target_refs: refs },
+            ],
+        })
+        expect(built.problems).toEqual([`Signal ${key} was resolved twice; only the first counts.`])
+        expect(built.lock.resolutions[key]).toEqual({ kind: 'connection', connection_key: 'compose:u0->compose:u1' })
+        expect(built.request.coverage!.signals_closed).toBe(1)
+        expect(built.request.open_questions).toHaveLength(0)
+        expect(built.request.connections).toHaveLength(500)
+    })
+
     it('several resolutions past the limit are counted', async () => {
         const fact = sheet({
             units: [...manyUnits(24), unit('z')],
