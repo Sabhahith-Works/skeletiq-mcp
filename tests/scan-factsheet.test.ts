@@ -35,17 +35,23 @@ describe('scanRepo', () => {
         expect(JSON.stringify(first)).not.toContain(FIXTURE)
     })
 
-    it('merges a compose service, its Dockerfile and its manifest into one unit with three citations', async () => {
+    it('merges a compose service, its Dockerfile and its manifest into one unit, keeping the citations that pass their check', async () => {
         const sheet = await scanRepo(FIXTURE)
         const keys = sheet.units.map((u) => u.key)
         expect(keys).toContain('compose:api')
         expect(keys).not.toContain('dockerfile:services/api')
         expect(keys).not.toContain('manifest:services/api')
         const api = sheet.units.find((u) => u.key === 'compose:api')
-        const paths = api?.evidence.map((e) => e.path)
-        expect(paths).toContain('compose.yaml')
-        expect(paths).toContain('services/api/Dockerfile')
-        expect(paths).toContain('services/api/package.json')
+        // The Dockerfile's lines are checked against the folder in their path, the framework line
+        // against the package it names, and the other lines against the unit's name.
+        expect(api?.evidence).toEqual([
+            { path: 'compose.yaml', start_line: 2, end_line: 7 },
+            { path: 'services/api/Dockerfile', start_line: 1, end_line: 1, match: { token: 'api', in: 'path' } },
+            { path: 'services/api/Dockerfile', start_line: 4, end_line: 4, match: { token: 'api', in: 'path' } },
+            { path: 'services/api/package.json', start_line: 2, end_line: 2 },
+            { path: 'services/api/package.json', start_line: 5, end_line: 5, match: { token: 'express', in: 'lines' } },
+        ])
+        expect(api?.state).toBe('declared')
         expect(api?.technology).toBe('Express')
         expect(sheet.units.find((u) => u.key === 'compose:web')?.technology).toBe('Next.js')
         expect(sheet.units.find((u) => u.key === 'compose:db')).toMatchObject({ kind: 'database', technology: 'PostgreSQL' })
@@ -55,6 +61,80 @@ describe('scanRepo', () => {
         const root = await tempRepo({ 'tools/Dockerfile': 'FROM node:20\nCMD ["node","x.js"]\n' })
         const sheet = await scanRepo(root)
         expect(sheet.units.map((u) => u.key)).toEqual(['dockerfile:tools'])
+        // No line says "tools": the unit is observed and keeps the lines it was found on.
+        expect(sheet.units[0]?.state).toBe('observed')
+        expect(sheet.units[0]?.evidence.map((e) => e.start_line)).toEqual([1, 2])
+    })
+
+    it('joins the Dockerfile a compose build names by its dockerfile path', async () => {
+        const root = await tempRepo({
+            'compose.yaml': 'services:\n  admin:\n    build:\n      context: .\n      dockerfile: packages/admin/Dockerfile\n',
+            'packages/admin/Dockerfile': 'FROM python:3.12\nCMD ["uvicorn", "admin.main:app"]\n',
+            'packages/admin/pyproject.toml': '[project]\nname = "skeletiq-admin"\ndependencies = ["fastapi"]\n',
+        })
+        const sheet = await scanRepo(root)
+        expect(sheet.units.map((u) => u.key)).toEqual(['compose:admin'])
+        expect(sheet.units[0]?.technology).toBe('FastAPI')
+        expect(sheet.units[0]?.evidence).toEqual([
+            { path: 'compose.yaml', start_line: 2, end_line: 5 },
+            { path: 'packages/admin/Dockerfile', start_line: 1, end_line: 1, match: { token: 'admin', in: 'path' } },
+            { path: 'packages/admin/Dockerfile', start_line: 2, end_line: 2, match: { token: 'admin', in: 'path' } },
+            { path: 'packages/admin/pyproject.toml', start_line: 2, end_line: 2 },
+            { path: 'packages/admin/pyproject.toml', start_line: 3, end_line: 3, match: { token: 'fastapi', in: 'lines' } },
+        ])
+    })
+
+    it('joins a Dockerfile in a build-layout directory to the module that holds it', async () => {
+        const root = await tempRepo({
+            'billing/pom.xml':
+                '<project>\n  <artifactId>billing</artifactId>\n  <dependencies>\n    <dependency>\n      <artifactId>spring-boot-starter-web</artifactId>\n    </dependency>\n  </dependencies>\n</project>\n',
+            'billing/src/main/docker/Dockerfile': 'FROM openjdk:17\nADD billing.jar /app/\nEXPOSE 8080\n',
+        })
+        const sheet = await scanRepo(root)
+        expect(sheet.units.map((u) => [u.key, u.name, u.state])).toEqual([['manifest:billing', 'billing', 'declared']])
+        expect(sheet.units[0]?.evidence).toEqual([
+            { path: 'billing/pom.xml', start_line: 2, end_line: 2 },
+            { path: 'billing/pom.xml', start_line: 5, end_line: 5, match: { token: 'spring-boot-starter-web', in: 'lines' } },
+            { path: 'billing/src/main/docker/Dockerfile', start_line: 1, end_line: 1, match: { token: 'billing', in: 'path' } },
+            { path: 'billing/src/main/docker/Dockerfile', start_line: 2, end_line: 2 },
+            { path: 'billing/src/main/docker/Dockerfile', start_line: 3, end_line: 3, match: { token: 'billing', in: 'path' } },
+        ])
+    })
+
+    it('joins a module to the compose service of the same name, or the one running an image named like it', async () => {
+        const root = await tempRepo({
+            'docker-compose.yml':
+                'services:\n  customers-service:\n    image: acme/spring-petclinic-customers-service\n  zuul:\n    image: acme/edge\n',
+            'spring-petclinic-customers-service/pom.xml':
+                '<project>\n  <artifactId>spring-petclinic-customers-service</artifactId>\n  <dependencies>\n    <dependency>\n      <artifactId>spring-boot-starter-web</artifactId>\n    </dependency>\n  </dependencies>\n</project>\n',
+            'zuul/Dockerfile': 'FROM java:8\nCOPY zuul.jar /app/\n',
+        })
+        const sheet = await scanRepo(root)
+        expect(sheet.units.map((u) => u.key)).toEqual(['compose:customers-service', 'compose:zuul'])
+        expect(sheet.units[0]?.technology).toBe('Spring Boot')
+        expect(sheet.units[0]?.evidence.map((e) => e.path)).toEqual([
+            'docker-compose.yml',
+            'spring-petclinic-customers-service/pom.xml',
+            'spring-petclinic-customers-service/pom.xml',
+        ])
+        expect(sheet.units[1]?.evidence).toEqual([
+            { path: 'docker-compose.yml', start_line: 4, end_line: 5 },
+            { path: 'zuul/Dockerfile', start_line: 1, end_line: 1, match: { token: 'zuul', in: 'path' } },
+            { path: 'zuul/Dockerfile', start_line: 2, end_line: 2 },
+        ])
+    })
+
+    it('marks a manifest unit no compose service or workload runs observed, when the repo has some', async () => {
+        const files = {
+            'tools/package.json': JSON.stringify({ name: 'tools', scripts: { start: 'node x.js' } }, null, 2),
+        }
+        const alone = await scanRepo(await tempRepo(files))
+        expect(alone.units.map((u) => [u.key, u.state])).toEqual([['manifest:tools', 'declared']])
+        const withCompose = await scanRepo(await tempRepo({ ...files, 'compose.yaml': 'services:\n  db:\n    image: postgres:16\n' }))
+        expect(withCompose.units.map((u) => [u.key, u.state])).toEqual([
+            ['compose:db', 'declared'],
+            ['manifest:tools', 'observed'],
+        ])
     })
 
     it('marks a generic name weak and a specific one strong', async () => {

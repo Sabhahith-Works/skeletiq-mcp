@@ -119,6 +119,15 @@ describe('walkRepo', () => {
         expect((await walkRepo(root)).files.map((f) => f.path)).toEqual(['.env.example'])
     })
 
+    it('reads a compose file under a build folder and leaves a gitignored build folder out', async () => {
+        await put('build/docker/docker-compose.yml', 'services: {}\n')
+        await put('web/.gitignore', 'build/\n')
+        await put('web/build/docker-compose.yml', 'services: {}\n')
+        const paths = (await walkRepo(root)).files.map((f) => f.path)
+        expect(paths).toContain('build/docker/docker-compose.yml')
+        expect(paths).not.toContain('web/build/docker-compose.yml')
+    })
+
     it('refuses a scope_path outside the root and walks one inside', async () => {
         await put('a/x.txt')
         await put('b/y.txt')

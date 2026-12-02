@@ -1,17 +1,36 @@
 /**
  * Reads Dockerfiles: one unit per directory that holds a `Dockerfile*`, keyed `dockerfile:<dir>`.
- * The final stage's `FROM`, `EXPOSE` and `CMD` lines are the evidence; a multi-stage file is one
- * unit. When a directory holds several Dockerfiles, the first by path is read.
+ * The final stage's `FROM`, `EXPOSE` and `CMD` lines are the evidence, with the first line that
+ * holds the unit's name; a multi-stage file is one unit. When a directory holds several
+ * Dockerfiles, the first by path is read.
+ *
+ * The unit is named after its directory, skipping build-layout directories (`src/main/docker`
+ * names the module above it). No line states that name, so the unit is `observed`. Its `FROM`,
+ * `EXPOSE` and `CMD` citations carry that folder name as their `match`.
  */
 
 import path from 'node:path'
 
 import { classifyImage } from '../rules/technologies.js'
 import type { LineRef, ScanUnit } from '../types.js'
-import { emptyResult, errorCode, imageName } from './reader.js'
+import { emptyResult, errorCode, imageName, wholeToken } from './reader.js'
 import type { Reader } from './reader.js'
 
 const SOURCE = 'dockerfile'
+
+/** Directory names that say where a build keeps a file, not which deployable it builds. */
+export const LAYOUT_DIRECTORIES: readonly string[] = ['src', 'main', 'resources', 'docker', 'build', 'target', 'dist']
+
+/** The name of the deployable a Dockerfile in `dir` builds: the nearest directory not in `LAYOUT_DIRECTORIES`. */
+export function dockerfileUnitName(dir: string): string {
+    if (dir === '.') return 'root'
+    const parts = dir.split('/')
+    for (let i = parts.length - 1; i >= 0; i--) {
+        const part = parts[i] ?? ''
+        if (!LAYOUT_DIRECTORIES.includes(part.toLowerCase())) return part
+    }
+    return parts[parts.length - 1] ?? dir
+}
 const INSTRUCTION = /^\s*(FROM|EXPOSE|CMD)\b\s*(.*)$/i
 
 interface Instruction {
@@ -59,7 +78,8 @@ export const readDockerfiles: Reader = async (files, read) => {
                 result.skipped.push({ path: rel, reason: 'unreadable' })
                 continue
             }
-            const all = instructions(text.split(/\r?\n/))
+            const lines = text.split(/\r?\n/)
+            const all = instructions(lines)
             const froms = all.filter((i) => i.word === 'FROM')
             if (froms.length === 0) {
                 result.skipped.push({ path: rel, reason: 'unparseable', line: 1 })
@@ -79,17 +99,27 @@ export const readDockerfiles: Reader = async (files, read) => {
             }
             const image = base ? classifyImage(base) : null
             const stage = all.filter((i) => i.start >= lastFrom.start && i.word !== 'FROM')
-            const cite = (i: Instruction): LineRef => ({ path: rel, start_line: i.start, end_line: i.end })
+            const name = dockerfileUnitName(dir)
+            // The folder that names the unit is the token these lines are checked against.
+            const cite = (i: Instruction): LineRef =>
+                dir === '.'
+                    ? { path: rel, start_line: i.start, end_line: i.end }
+                    : { path: rel, start_line: i.start, end_line: i.end, match: { token: name, in: 'path' } }
             const evidence = [cite(lastFrom), ...stage.map(cite)]
+            const naming = wholeToken(name)
+            const named = lines.findIndex((line) => naming.test(line))
+            if (dir !== '.' && named !== -1 && !evidence.some((ref) => ref.start_line <= named + 1 && named + 1 <= ref.end_line)) {
+                evidence.push({ path: rel, start_line: named + 1, end_line: named + 1 })
+            }
             const key = `dockerfile:${dir}`
             const unit: ScanUnit = {
                 key,
                 canonical_key: key,
                 identity: 'weak',
                 kind: image?.kind ?? 'service',
-                name: dir === '.' ? 'root' : path.posix.basename(dir),
+                name,
                 technology: image?.technology ?? imageName(base),
-                state: 'declared',
+                state: 'observed',
                 source: SOURCE,
                 evidence,
             }

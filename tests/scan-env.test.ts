@@ -64,7 +64,7 @@ describe('readEnvNames', () => {
         const result = await run(readEnvNames)
         const unit = result.units.find((u) => u.key === 'third-party:Razorpay')
         expect(unit).toMatchObject({ kind: 'external', state: 'observed', name: 'Razorpay' })
-        expect(unit?.evidence).toEqual([{ path: '.env.example', start_line: 2, end_line: 2 }])
+        expect(unit?.evidence).toEqual([{ path: '.env.example', start_line: 2, end_line: 2, match: { token: 'RAZORPAY_KEY_ID', in: 'lines' } }])
     })
 
     it('makes a signal of PAYMENTS_URL and CACHE_HOST, not a unit', async () => {

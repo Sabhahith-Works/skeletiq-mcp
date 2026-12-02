@@ -1,0 +1,19 @@
+<project>
+  <parent>
+    <artifactId>shop-parent</artifactId>
+  </parent>
+  <artifactId>edge-gateway</artifactId>
+  <dependencies>
+    <dependency>
+      <artifactId>spring-cloud-starter-eureka</artifactId>
+    </dependency>
+  </dependencies>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-maven-plugin</artifactId>
+      </plugin>
+    </plugins>
+  </build>
+</project>

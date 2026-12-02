@@ -25,6 +25,13 @@ export interface ReaderResult {
     skipped: ReaderSkipped[]
 }
 
+/**
+ * The prefix of a connection target that names a unit by its name, not its key: `name:<host>`.
+ * The scan resolves it to the unit with that name after merging, and drops the connection when
+ * no unit has it.
+ */
+export const NAMED_TARGET_PREFIX = 'name:'
+
 export type ReadFile = (rel: string) => Promise<string | null>
 
 export type Reader = (files: WalkedFile[], read: ReadFile) => Promise<ReaderResult>
@@ -50,6 +57,30 @@ export function imageName(image: unknown): string | null {
 /** The text with every regular-expression metacharacter escaped. */
 export function escapeRegExp(text: string): string {
     return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** A case-insensitive pattern that matches `text` as a whole token: not preceded or followed by a word character or `$`. */
+export function wholeToken(text: string): RegExp {
+    return new RegExp(`(?<![\\w$])${escapeRegExp(text)}(?![\\w$])`, 'i')
+}
+
+/** The depth of a repo-relative folder: 0 for `.`, else its number of path segments. */
+export function depth(dir: string): number {
+    return dir === '.' ? 0 : dir.split('/').length
+}
+
+/** Whether the repo-relative folder `dir` is `rel` or holds it. */
+export function holds(dir: string, rel: string): boolean {
+    return dir === '.' || rel === dir || rel.startsWith(`${dir}/`)
+}
+
+/** The deepest of `dirs` that holds `rel` (the first listed among equally deep ones), or null when none does. */
+export function deepestHolder(dirs: string[], rel: string): string | null {
+    let best: string | null = null
+    for (const dir of dirs) {
+        if (holds(dir, rel) && (best === null || depth(dir) > depth(best))) best = dir
+    }
+    return best
 }
 
 /** A short code for a thrown value: its `code` when it has a string one, else its class name. */

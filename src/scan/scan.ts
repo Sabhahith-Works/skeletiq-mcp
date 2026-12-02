@@ -12,15 +12,27 @@ import path from 'node:path'
 
 import { readRepoRef } from './git.js'
 import { ParseError, parseYamlDocuments } from './parsers.js'
-import { readCompose } from './readers/compose.js'
+import { composeServices, readCompose } from './readers/compose.js'
 import { readDockerfiles } from './readers/dockerfile.js'
 import { readEnvNames } from './readers/env.js'
 import { readKubernetes } from './readers/kubernetes.js'
 import { readManifests } from './readers/manifests.js'
 import { readOpenApi } from './readers/openapi.js'
-import { emptyResult, errorCode, isRecord, type Reader, type ReaderResult } from './readers/reader.js'
+import {
+    NAMED_TARGET_PREFIX,
+    deepestHolder,
+    depth,
+    emptyResult,
+    errorCode,
+    holds,
+    isRecord,
+    type Reader,
+    type ReaderResult,
+} from './readers/reader.js'
+import { isSpringConfig, readSpringConfig } from './readers/spring.js'
 import { IMAGE_RULES } from './rules/technologies.js'
-import { canonicalKey } from './keys.js'
+import { checkCitation } from './anchor.js'
+import { canonicalKey, normalizeName } from './keys.js'
 import {
     IMPORT_SCHEMA_VERSION,
     type ApiSpec,
@@ -58,6 +70,7 @@ export const READERS: NamedReader[] = [
             /^(package\.json|pyproject\.toml|go\.mod|pom\.xml|build\.gradle(\.kts)?|requirements.*\.txt)$/i.test(base(rel)),
     },
     { name: 'env', run: readEnvNames, owns: isEnvTemplate },
+    { name: 'spring', run: readSpringConfig, owns: isSpringConfig },
     { name: 'openapi', run: readOpenApi, owns: (rel) => /\.(json|ya?ml)$/i.test(rel) },
 ]
 
@@ -79,7 +92,11 @@ function joinEvidence(refs: LineRef[], more: LineRef[]): LineRef[] {
         const id = `${ref.path}:${ref.start_line}:${ref.end_line}`
         if (seen.has(id)) return
         seen.add(id)
-        out.push({ path: ref.path, start_line: ref.start_line, end_line: ref.end_line })
+        out.push(
+            ref.match === undefined
+                ? { path: ref.path, start_line: ref.start_line, end_line: ref.end_line }
+                : { path: ref.path, start_line: ref.start_line, end_line: ref.end_line, match: { token: ref.match.token, in: ref.match.in } },
+        )
     }
     refs.forEach(add)
     ;[...more].sort(compareRefs).forEach(add)
@@ -95,8 +112,9 @@ async function buildContexts(files: WalkedFile[], read: (rel: string) => Promise
             const text = await read(file.path)
             if (text === null) continue
             for (const doc of parseYamlDocuments(text)) {
-                if (!isRecord(doc.value) || !isRecord(doc.value.services)) continue
-                for (const [name, service] of Object.entries(doc.value.services)) {
+                const found = composeServices(doc.value)
+                if (!found) continue
+                for (const [name, service] of Object.entries(found.services)) {
                     if (!isRecord(service)) continue
                     const build = service.build
                     const context = typeof build === 'string' ? build : isRecord(build) ? build.context : undefined
@@ -105,6 +123,12 @@ async function buildContexts(files: WalkedFile[], read: (rel: string) => Promise
                     if (dir.startsWith('..')) continue
                     const list = contexts.get(`compose:${name}`) ?? []
                     list.push(dir)
+                    // A `dockerfile` path is relative to the context; its directory is the Dockerfile unit's.
+                    const dockerfile = isRecord(build) ? build.dockerfile : undefined
+                    if (typeof dockerfile === 'string' && dockerfile !== '' && !path.posix.isAbsolute(dockerfile)) {
+                        const dockerDir = path.posix.dirname(path.posix.normalize(path.posix.join(dir, dockerfile)))
+                        if (!dockerDir.startsWith('..') && !list.includes(dockerDir)) list.push(dockerDir)
+                    }
                     contexts.set(`compose:${name}`, list)
                 }
             }
@@ -140,25 +164,77 @@ function foldGroup(group: ScanUnit[]): ScanUnit {
     return { ...primary, kind: imageUnit?.kind ?? primary.kind, technology, evidence }
 }
 
+/** Whether a unit key comes from a compose service or a Kubernetes workload. */
+const isDeployment = (key: string) => key.startsWith('compose:') || key.startsWith('k8s:')
+
+/**
+ * The last path segment of the image a compose or Kubernetes unit runs, normalized, or '' when the
+ * rule table named the image. Those readers set `technology` to the image name when the table
+ * does not know it, so `acme/billing-api:1.2` gives `billingapi`.
+ */
+function imageBase(unit: ScanUnit): string {
+    if (unit.technology === null || IMAGE_TECHNOLOGIES.has(unit.technology)) return ''
+    return normalizeName(unit.technology.split('/').pop() ?? '')
+}
+
+/**
+ * Folds the units that describe one deployable into one, in three passes:
+ *
+ * 1. A compose service takes the Dockerfile and manifest units of its `build` context directories.
+ * 2. A Dockerfile unit left over joins the manifest unit of the deepest directory that holds it.
+ * 3. A Dockerfile, manifest or Spring config unit left over joins the compose or Kubernetes unit
+ *    with the same name (by `normalizeName`), or else the one whose image is named like it; the
+ *    lowest key when there are several.
+ */
 function mergeUnits(units: ScanUnit[], contexts: Map<string, string[]>): { units: ScanUnit[]; remap: Map<string, string> } {
     const byKey = new Map(units.map((unit) => [unit.key, unit]))
     const remap = new Map<string, string>()
     const groups = new Map<string, ScanUnit[]>()
-    for (const composeKey of [...contexts.keys()].sort()) {
-        const compose = byKey.get(composeKey)
-        if (!compose) continue
-        const group = groups.get(composeKey) ?? [compose]
-        for (const dir of [...(contexts.get(composeKey) ?? [])].sort()) {
-            for (const prefix of ['dockerfile', 'manifest']) {
-                const key = `${prefix}:${dir}`
-                const unit = byKey.get(key)
-                if (!unit || remap.has(key)) continue
-                remap.set(key, composeKey)
-                group.push(unit)
-            }
-        }
-        groups.set(composeKey, group)
+    const resolve = (key: string) => remap.get(key) ?? key
+    const join = (targetKey: string, sourceKey: string) => {
+        const target = resolve(targetKey)
+        const source = byKey.get(sourceKey)
+        const primary = byKey.get(target)
+        if (!source || !primary || target === sourceKey || remap.has(sourceKey)) return
+        const moving = groups.get(sourceKey) ?? [source]
+        groups.delete(sourceKey)
+        for (const unit of moving) remap.set(unit.key, target)
+        groups.set(target, [...(groups.get(target) ?? [primary]), ...moving])
     }
+
+    for (const composeKey of [...contexts.keys()].sort()) {
+        if (!byKey.has(composeKey)) continue
+        if (!groups.has(composeKey)) groups.set(composeKey, [byKey.get(composeKey) as ScanUnit])
+        for (const dir of [...(contexts.get(composeKey) ?? [])].sort()) {
+            for (const prefix of ['dockerfile', 'manifest']) join(composeKey, `${prefix}:${dir}`)
+        }
+    }
+
+    const sortedKeys = [...byKey.keys()].sort(compare)
+    const manifestDirs = sortedKeys.filter((key) => key.startsWith('manifest:')).map((key) => key.slice('manifest:'.length))
+    for (const key of sortedKeys) {
+        if (!key.startsWith('dockerfile:') || remap.has(key)) continue
+        const best = deepestHolder(manifestDirs, key.slice('dockerfile:'.length))
+        if (best !== null) join(`manifest:${best}`, key)
+    }
+
+    const byName = new Map<string, string>()
+    const byImage = new Map<string, string>()
+    for (const key of sortedKeys) {
+        if (!isDeployment(key)) continue
+        const unit = byKey.get(key) as ScanUnit
+        const name = normalizeName(unit.name)
+        if (name !== '' && !byName.has(name)) byName.set(name, key)
+        const image = imageBase(unit)
+        if (image !== '' && !byImage.has(image)) byImage.set(image, key)
+    }
+    for (const key of sortedKeys) {
+        if (!(key.startsWith('dockerfile:') || key.startsWith('manifest:') || key.startsWith('spring:')) || remap.has(key)) continue
+        const name = normalizeName((byKey.get(key) as ScanUnit).name)
+        const target = byName.get(name) ?? byImage.get(name)
+        if (target !== undefined) join(target, key)
+    }
+
     const merged: ScanUnit[] = []
     for (const unit of units) {
         if (remap.has(unit.key)) continue
@@ -168,25 +244,52 @@ function mergeUnits(units: ScanUnit[], contexts: Map<string, string[]>): { units
     return { units: merged, remap }
 }
 
+/**
+ * When the repo declares how it deploys (any compose service or Kubernetes workload), a manifest
+ * unit that none of them builds or runs is `observed`: the manifest states a runnable package, not
+ * a deployed part.
+ */
+function markUndeployed(units: ScanUnit[]): ScanUnit[] {
+    if (!units.some((unit) => isDeployment(unit.key))) return units
+    return units.map((unit) => (unit.key.startsWith('manifest:') ? { ...unit, state: 'observed' } : unit))
+}
+
+/**
+ * Keeps the citations of each unit that pass `checkCitation`: against the token a reader matched
+ * (`match`), or against the unit's name when the citation has none. A unit with no citation that
+ * holds its name (one with no `match`) is `observed`: no file states that name, the scan inferred
+ * it. A unit none of whose citations pass keeps them all.
+ */
+async function citeByName(root: string, units: ScanUnit[]): Promise<ScanUnit[]> {
+    const out: ScanUnit[] = []
+    for (const unit of units) {
+        const holding: LineRef[] = []
+        let named = false
+        for (const ref of unit.evidence) {
+            if ((await checkCitation(root, ref, unit.name)).status !== 'verified') continue
+            holding.push(ref)
+            if (ref.match === undefined) named = true
+        }
+        const evidence = holding.length > 0 ? holding : unit.evidence
+        out.push(named ? { ...unit, evidence } : { ...unit, evidence, state: 'observed' })
+    }
+    return out
+}
+
 function directoriesOf(unit: ScanUnit): string[] {
     return [...new Set(unit.evidence.map((ref) => path.posix.dirname(ref.path)))]
 }
 
-function depth(dir: string): number {
-    return dir === '.' ? 0 : dir.split('/').length
-}
-
-function holds(dir: string, file: string): boolean {
-    return dir === '.' || file === dir || file.startsWith(`${dir}/`)
-}
-
-/** The key of the unit with the deepest directory holding the spec; ties go to the lower key. */
-function unitForSpec(spec: ApiSpec, units: ScanUnit[]): string | null {
+/**
+ * The key of the unit with the deepest directory holding the spec; ties go to the lower key. A
+ * unit's directories are those of all its citations before `citeByName` kept the named ones.
+ */
+function unitForSpec(spec: ApiSpec, units: ScanUnit[], directories: Map<string, string[]>): string | null {
     const dir = path.posix.dirname(spec.path)
     let best: { key: string; depth: number } | null = null
     for (const unit of units) {
         if (unit.kind === 'external') continue
-        for (const candidate of directoriesOf(unit)) {
+        for (const candidate of directories.get(unit.key) ?? directoriesOf(unit)) {
             if (!holds(candidate, dir)) continue
             const d = depth(candidate)
             if (best === null || d > best.depth || (d === best.depth && unit.key < best.key)) {
@@ -228,15 +331,26 @@ export async function scanWith(root: string, options: ScanOptions, readers: Name
         dedupeByKey(results.flatMap((result) => result.units)),
         contexts,
     )
-    const units = mergedUnits
+    const directories = new Map(mergedUnits.map((unit) => [unit.key, directoriesOf(unit)]))
+    const units = (await citeByName(root, markUndeployed(mergedUnits)))
         .map((unit) => ({ ...unit, ...canonicalKey(unit) }))
         .sort((a, b) => compare(a.key, b.key))
     const mapped = (key: string) => remap.get(key) ?? key
+    // A `name:<host>` target is the unit with that name (the lowest key); a connection whose ends
+    // are not both units is dropped.
+    const unitKeys = new Set(units.map((unit) => unit.key))
+    const keyByName = new Map<string, string>()
+    for (const unit of units) {
+        const name = normalizeName(unit.name)
+        if (unit.kind !== 'external' && name !== '' && !keyByName.has(name)) keyByName.set(name, unit.key)
+    }
+    const end = (key: string) =>
+        key.startsWith(NAMED_TARGET_PREFIX) ? (keyByName.get(normalizeName(key.slice(NAMED_TARGET_PREFIX.length))) ?? key) : mapped(key)
 
     const connections: ScanConnection[] = dedupeByKey(
-        results.flatMap((result) => result.connections).map((c) => ({ ...c, source: mapped(c.source), target: mapped(c.target) })),
+        results.flatMap((result) => result.connections).map((c) => ({ ...c, source: end(c.source), target: end(c.target) })),
     )
-        .filter((c) => c.source !== c.target)
+        .filter((c) => c.source !== c.target && unitKeys.has(c.source) && unitKeys.has(c.target))
         .sort((a, b) => compare(a.key, b.key))
     const signals: ScanSignal[] = dedupeByKey(
         results.flatMap((result) => result.signals).map((s) => ({ ...s, from: mapped(s.from) })),
@@ -244,7 +358,7 @@ export async function scanWith(root: string, options: ScanOptions, readers: Name
 
     const apiSpecs = results
         .flatMap((result) => result.apiSpecs ?? [])
-        .map((spec) => ({ ...spec, unit_key: unitForSpec(spec, units) }))
+        .map((spec) => ({ ...spec, unit_key: unitForSpec(spec, units, directories) }))
         .sort((a, b) => compare(a.path, b.path))
 
     const seen = new Set<string>()

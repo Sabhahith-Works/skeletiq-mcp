@@ -6,6 +6,10 @@
  * library dependency is a `dependency` signal on the unit, never a unit or a store of its own.
  * A dependency that names a third-party service from `THIRD_PARTY_SERVICES` yields an `observed`
  * unit keyed `third-party:<service>`, whether or not its directory is a unit.
+ * A Gradle module states no name of its own: it is named after its directory, and the line of a
+ * `settings.gradle(.kts)` in it or above it that holds that name is cited. A Gradle build whose own
+ * settings file includes other projects is a multi-project root and, like a Maven parent with
+ * `<packaging>pom</packaging>`, never a unit.
  * Lockfiles are not read.
  */
 
@@ -16,7 +20,7 @@ import { classifyDependency, frameworkFor, normalizeDependencyName } from '../ru
 import type { Ecosystem } from '../rules/technologies.js'
 import { matchDependency } from '../rules/third-party.js'
 import type { LineRef, ScanSignal, ScanUnit } from '../types.js'
-import { emptyResult, errorCode, escapeRegExp, isRecord, jsonErrorLine } from './reader.js'
+import { emptyResult, errorCode, escapeRegExp, isRecord, jsonErrorLine, wholeToken } from './reader.js'
 import type { Reader, ReaderResult } from './reader.js'
 
 const SOURCE = 'manifest'
@@ -30,10 +34,18 @@ interface Manifest {
     ecosystem: Ecosystem
     rel: string
     name: string | null
+    /** The line that states `name`, when the manifest states one. */
+    nameLine: number | null
     dependencies: Dependency[]
     startLine: number | null
+    /** The token on `startLine` that marks the package runnable (`start`, the Spring Boot plugin). */
+    startToken?: string
     /** A workspace root: its own start script does not make it a unit. */
     workspaceRoot: boolean
+    /** A Maven parent or aggregator (`<packaging>pom</packaging>`): never a unit. */
+    aggregator?: boolean
+    /** The technology the start marker names, when it names one (the Spring Boot build plugin). */
+    startTechnology?: string
 }
 
 type Parsed = Manifest | { unparseable: number }
@@ -83,12 +95,15 @@ function parseNpm(rel: string, text: string, lines: string[]): Parsed {
     const scripts = isRecord(value.scripts) ? value.scripts : {}
     const hasStart = typeof scripts.start === 'string' && scripts.start.trim() !== ''
     const workspaces = value.workspaces
+    const name = typeof value.name === 'string' && value.name !== '' ? value.name : null
     return {
         ecosystem: 'npm',
         rel,
-        name: typeof value.name === 'string' && value.name !== '' ? value.name : null,
+        name,
+        nameLine: name === null ? null : lineWhere(lines, /^\s*"name"\s*:/),
         dependencies,
         startLine: hasStart ? (lineWhere(lines, /^\s*"start"\s*:/) ?? 1) : null,
+        ...(hasStart ? { startToken: 'start' } : {}),
         workspaceRoot: Array.isArray(workspaces) || isRecord(workspaces),
     }
 }
@@ -129,10 +144,12 @@ function parsePyproject(rel: string, text: string, lines: string[]): Parsed {
         for (const name of Object.keys(poetry.dependencies)) if (name.toLowerCase() !== 'python') names.push(name)
     }
     const declared = typeof project.name === 'string' ? project.name : typeof poetry.name === 'string' ? poetry.name : null
+    const name = declared && declared !== '' ? declared : null
     return {
         ecosystem: 'pypi',
         rel,
-        name: declared && declared !== '' ? declared : null,
+        name,
+        nameLine: name === null ? null : lineWhere(lines, new RegExp(`^\\s*name\\s*=\\s*["']${escapeRegExp(name)}["']`)),
         dependencies: uniqueNames(names).map((name) => ({ name, line: lineOfName(lines, name) })),
         startLine: null,
         workspaceRoot: false,
@@ -147,11 +164,12 @@ function parseRequirements(rel: string, lines: string[]): Parsed {
         const match = REQUIREMENT_NAME.exec(line)
         if (match?.[1]) dependencies.push({ name: match[1], line: index + 1 })
     })
-    return { ecosystem: 'pypi', rel, name: null, dependencies, startLine: null, workspaceRoot: false }
+    return { ecosystem: 'pypi', rel, name: null, nameLine: null, dependencies, startLine: null, workspaceRoot: false }
 }
 
 function parseGo(rel: string, lines: string[]): Parsed {
     let module: string | null = null
+    let moduleLine: number | null = null
     const dependencies: Dependency[] = []
     let inBlock = false
     lines.forEach((raw, index) => {
@@ -168,6 +186,7 @@ function parseGo(rel: string, lines: string[]): Parsed {
         const moduleMatch = /^module\s+(\S+)/.exec(line)
         if (moduleMatch) {
             module = (moduleMatch[1] ?? '').replace(/^"|"$/g, '')
+            moduleLine = index + 1
             return
         }
         if (/^require\s*\($/.test(line)) {
@@ -181,7 +200,7 @@ function parseGo(rel: string, lines: string[]): Parsed {
     const segments = (module as string).split('/')
     let last = segments[segments.length - 1] ?? ''
     if (/^v\d+$/.test(last) && segments.length > 1) last = segments[segments.length - 2] ?? last
-    return { ecosystem: 'go', rel, name: last || null, dependencies, startLine: null, workspaceRoot: false }
+    return { ecosystem: 'go', rel, name: last || null, nameLine: last ? moduleLine : null, dependencies, startLine: null, workspaceRoot: false }
 }
 
 function parsePom(rel: string, text: string): Parsed {
@@ -198,18 +217,50 @@ function parsePom(rel: string, text: string): Parsed {
         const artifactOffset = (block.index ?? 0) + block[0].indexOf(artifact[0])
         dependencies.push({ name: artifact[1], line: lineAt(artifactOffset) })
     }
-    return { ecosystem: 'maven', rel, name: null, dependencies, startLine: null, workspaceRoot: false }
+    // The Spring Boot plugin under `<build>` (not `<pluginManagement>`) packages a runnable jar.
+    const noComments = blank(text, /<!--[\s\S]*?-->/g)
+    const plugins = blank(noComments, /<pluginManagement>[\s\S]*?<\/pluginManagement>/g)
+    const bootPlugin = /<artifactId>\s*spring-boot-maven-plugin\s*<\/artifactId>/.exec(plugins)
+    const aggregator = /<packaging>\s*pom\s*<\/packaging>/.test(noComments)
+    // The project's own artifactId: the first one outside its parent and its dependency lists.
+    const outside = blank(blank(cleaned, /<parent>[\s\S]*?<\/parent>/g), /<dependencies>[\s\S]*?<\/dependencies>/g)
+    const own = /<artifactId>\s*([^<\s]+)\s*<\/artifactId>/.exec(outside)
+    const name = own?.[1] ?? null
+    return {
+        ecosystem: 'maven',
+        rel,
+        name,
+        nameLine: own ? outside.slice(0, own.index).split('\n').length : null,
+        dependencies,
+        startLine: bootPlugin ? plugins.slice(0, bootPlugin.index).split('\n').length : null,
+        workspaceRoot: false,
+        aggregator,
+        ...(bootPlugin ? { startTechnology: 'Spring Boot', startToken: 'spring-boot-maven-plugin' } : {}),
+    }
 }
+
+const GRADLE_BOOT_PLUGIN = /(apply\s+plugin\s*:\s*|\bid\s*\(?\s*)["']org\.springframework\.boot["']/
 
 function parseGradle(rel: string, lines: string[]): Parsed {
     const dependencies: Dependency[] = []
+    // The Spring Boot plugin packages a runnable jar, as a start script does for npm.
+    const bootLine = lineWhere(lines, GRADLE_BOOT_PLUGIN)
     lines.forEach((raw, index) => {
         if (/^\s*(\/\/|\*|\/\*)/.test(raw)) return
         for (const match of raw.matchAll(/["']([\w.-]+):([\w.-]+)(?::[^"']*)?["']/g)) {
             if (match[2]) dependencies.push({ name: match[2], line: index + 1 })
         }
     })
-    return { ecosystem: 'maven', rel, name: null, dependencies, startLine: null, workspaceRoot: false }
+    return {
+        ecosystem: 'maven',
+        rel,
+        name: null,
+        nameLine: null,
+        dependencies,
+        startLine: bootLine,
+        workspaceRoot: false,
+        ...(bootLine !== null ? { startTechnology: 'Spring Boot', startToken: 'org.springframework.boot' } : {}),
+    }
 }
 
 interface DirState {
@@ -221,11 +272,47 @@ interface DirState {
     manifests: Manifest[]
 }
 
+const SETTINGS_FILE = /^settings\.gradle(\.kts)?$/
+
+/** The first line of a settings file in `dir` or above it that holds `name` as a whole token, outside a comment. */
+function settingsLine(settings: Map<string, { rel: string; lines: string[] }>, dir: string, name: string): LineRef | null {
+    const token = wholeToken(name)
+    for (let at = dir; ; at = path.posix.dirname(at)) {
+        const file = settings.get(at)
+        if (file) {
+            const index = file.lines.findIndex((line) => !/^\s*(\/\/|\*|\/\*)/.test(line) && token.test(line))
+            if (index !== -1) return { path: file.rel, start_line: index + 1, end_line: index + 1 }
+        }
+        if (at === '.') return null
+    }
+}
+
+/** Whether the settings file in `dir` includes other projects: its build file is then a multi-project root. */
+function includesProjects(settings: Map<string, { rel: string; lines: string[] }>, dir: string): boolean {
+    return settings.get(dir)?.lines.some((line) => /^\s*include\b/.test(line)) ?? false
+}
+
 export const readManifests: Reader = async (files, read) => {
     const result: ReaderResult = emptyResult()
     const dirs = new Map<string, DirState>()
+    const settings = new Map<string, { rel: string; lines: string[] }>()
 
     for (const file of [...files].sort((a, b) => a.path.localeCompare(b.path))) {
+        if (SETTINGS_FILE.test(path.posix.basename(file.path))) {
+            const dir = path.posix.dirname(file.path)
+            if (settings.has(dir)) continue
+            try {
+                const text = await read(file.path)
+                if (text === null) {
+                    result.skipped.push({ path: file.path, reason: 'unreadable' })
+                    continue
+                }
+                settings.set(dir, { rel: file.path, lines: text.split(/\r?\n/) })
+            } catch (error) {
+                result.skipped.push({ path: file.path, reason: 'reader_failed', code: errorCode(error) })
+            }
+            continue
+        }
         const kind = manifestKind(file.path)
         if (!kind) continue
         try {
@@ -262,7 +349,7 @@ export const readManifests: Reader = async (files, read) => {
                 const service = matchDependency(manifest.ecosystem, dep.name)
                 if (!service) continue
                 const key = `third-party:${service.name}`
-                const ref: LineRef = { path: manifest.rel, start_line: dep.line, end_line: dep.line }
+                const ref: LineRef = { path: manifest.rel, start_line: dep.line, end_line: dep.line, match: { token: dep.name, in: 'lines' } }
                 const existing = thirdParty.get(key)
                 if (existing) existing.evidence.push(ref)
                 else {
@@ -285,23 +372,34 @@ export const readManifests: Reader = async (files, read) => {
 
     for (const [dir, state] of dirs) {
         const key = `manifest:${dir}`
-        const ref = (rel: string, line: number): LineRef => ({ path: rel, start_line: line, end_line: line })
+        // A line cited for a token other than the unit's name carries that token as its `match`.
+        const ref = (rel: string, line: number, token?: string): LineRef =>
+            token === undefined ? { path: rel, start_line: line, end_line: line } : { path: rel, start_line: line, end_line: line, match: { token, in: 'lines' } }
         for (const manifest of state.manifests) {
-            state.name ??= manifest.name
+            if (state.name === null && manifest.name !== null) {
+                state.name = manifest.name
+                if (manifest.nameLine !== null) state.evidence.push(ref(manifest.rel, manifest.nameLine))
+            }
             let frameworkFound = false
             for (const dep of manifest.dependencies) {
                 const framework = frameworkFor(manifest.ecosystem, dep.name)
                 if (framework) {
                     frameworkFound = true
                     state.technology ??= framework
-                    state.evidence.push(ref(manifest.rel, dep.line))
+                    state.evidence.push(ref(manifest.rel, dep.line, dep.name))
                 }
             }
+            if (manifest.aggregator || (manifestKind(manifest.rel) === 'gradle' && includesProjects(settings, dir))) continue
             const startsUnit = manifest.startLine !== null && !(manifest.workspaceRoot && !frameworkFound)
-            if (startsUnit && manifest.startLine !== null) state.evidence.push(ref(manifest.rel, manifest.startLine))
+            if (startsUnit && manifest.startLine !== null) state.evidence.push(ref(manifest.rel, manifest.startLine, manifest.startToken))
+            if (startsUnit && manifest.startTechnology !== undefined) state.technology ??= manifest.startTechnology
             if (frameworkFound || startsUnit) state.isUnit = true
         }
         if (!state.isUnit) continue
+        if (state.name === null && dir !== '.' && state.manifests.some((manifest) => manifestKind(manifest.rel) === 'gradle')) {
+            const line = settingsLine(settings, dir, path.posix.basename(dir))
+            if (line) state.evidence.push(line)
+        }
 
         const seen = new Set<string>()
         for (const manifest of state.manifests) {

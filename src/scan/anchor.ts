@@ -10,7 +10,7 @@ import path from 'node:path'
 
 import { inside } from '../lib/evidence.js'
 import { MAX_SCAN_FILE_BYTES } from './limits.js'
-import { escapeRegExp } from './readers/reader.js'
+import { wholeToken } from './readers/reader.js'
 import type { LineRef } from './types.js'
 import { readRepoFile } from './walk.js'
 
@@ -81,21 +81,32 @@ async function whyUnreadable(root: string, ref: LineRef): Promise<string> {
     }
 }
 
-/** Verified only when `name` appears in the cited lines as a whole token, ignoring case. */
+/**
+ * Checks a citation against the token the scan matched (`ref.match`), or against `name` when the
+ * citation has no `match`. A token or name `in: 'lines'` must appear in the cited lines as a whole
+ * token, ignoring case; a token `in: 'path'` must be a folder name in the cited file's path,
+ * ignoring case, and the cited lines must still be readable. Anything else is `failed`.
+ */
 export async function checkCitation(root: string, ref: LineRef, name: string): Promise<CitationResult> {
     const base = { path: ref.path.slice(0, MAX_CITED_PATH), start_line: ref.start_line, end_line: ref.end_line }
     const failed = (reason: string): CitationResult => ({ ...base, status: 'failed', reason: reason.slice(0, MAX_REASON) })
 
     const problem = rangeProblem(ref)
     if (problem !== null) return failed(problem)
-    const trimmed = name.trim()
-    if (trimmed === '') return failed('nothing to look for: the name is empty')
+    const match = ref.match
+    const trimmed = (match === undefined ? name : match.token).trim()
+    if (trimmed === '') return failed(match === undefined ? 'nothing to look for: the name is empty' : 'nothing to look for: the token is empty')
 
     const lines = await readLines(root, ref)
     if (lines === null) return failed(await whyUnreadable(root, ref))
 
-    const pattern = new RegExp(`(?<![\\w$])${escapeRegExp(trimmed)}(?![\\w$])`, 'i')
-    if (!pattern.test(lines)) return failed('name not found in the cited lines')
+    if (match?.in === 'path') {
+        const folders = path.posix.dirname(ref.path).split('/')
+        if (!folders.some((folder) => folder.toLowerCase() === trimmed.toLowerCase())) return failed('folder not in the cited path')
+        return { ...base, status: 'verified' }
+    }
+    const pattern = wholeToken(trimmed)
+    if (!pattern.test(lines)) return failed(match === undefined ? 'name not found in the cited lines' : 'token not found in the cited lines')
     return { ...base, status: 'verified' }
 }
 

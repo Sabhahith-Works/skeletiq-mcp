@@ -232,6 +232,36 @@ describe('the proposal', () => {
         expect(coverage.signals_closed! + coverage.dismissed! + built.request.open_questions!.length).toBe(coverage.signals_total)
     })
 
+    it('sends each citation as its check found it: verified by its token or name, failed with the reason otherwise', async () => {
+        await writeFile(path.join(root, 'docker-compose.yml'), 'services:\n  api:\n    image: node:20\n')
+        await writeFile(path.join(root, '.env.example'), 'ANTHROPIC_API_KEY=\n')
+        const anthropic: ScanUnit = {
+            ...unit('Anthropic', { kind: 'external' }),
+            key: 'third-party:Anthropic',
+            canonical_key: 'third-party:anthropic',
+            evidence: [
+                { path: '.env.example', start_line: 1, end_line: 1, match: { token: 'ANTHROPIC_API_KEY', in: 'lines' } },
+                { path: '.env.example', start_line: 1, end_line: 1 },
+            ],
+        }
+        const fact = sheet({
+            units: [unit('api'), unit('db', { kind: 'database', evidence: [{ path: 'docker-compose.yml', start_line: 1, end_line: 3 }] }), anthropic],
+            signals: [],
+        })
+        const built = await buildProposal(root, fact, { grouping: 'scan_only' })
+        const sent = new Map((built.request.units ?? []).map((u) => [u.key, u.evidence]))
+        expect(sent.get('compose:api')).toEqual([{ path: 'docker-compose.yml', status: 'verified', start_line: 1, end_line: 2 }])
+        expect(sent.get('compose:db')).toEqual([
+            { path: 'docker-compose.yml', status: 'failed', start_line: 1, end_line: 3, reason: 'name not found in the cited lines' },
+        ])
+        expect(sent.get('third-party:Anthropic')).toEqual([
+            { path: '.env.example', status: 'verified', start_line: 1, end_line: 1 },
+            { path: '.env.example', status: 'failed', start_line: 1, end_line: 1, reason: 'name not found in the cited lines' },
+        ])
+        const component = built.request.components.find((c) => c.unit_keys?.includes('compose:db'))
+        expect(component?.evidence?.[0]?.status).toBe('failed')
+    })
+
     it('yields the same digest for a second build of the same commit', async () => {
         const first = await buildProposal(root, sheet(), { grouping: 'scan_only' })
         const second = await buildProposal(root, sheet(), { grouping: 'scan_only' })

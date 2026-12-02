@@ -7,7 +7,6 @@ export const ALWAYS_SKIPPED_DIRS: readonly string[] = [
     '.git',
     'node_modules',
     'dist',
-    'build',
     'target',
     'vendor',
     '.venv',

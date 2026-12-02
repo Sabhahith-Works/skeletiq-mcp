@@ -9,7 +9,7 @@
 
 import { createHash } from 'node:crypto'
 
-import { checkAnchor, readLines } from './anchor.js'
+import { checkAnchor, checkCitation, readLines, type CitationResult } from './anchor.js'
 import { hashLines, readLockfile, type LockEntry, type Lockfile, type Resolution } from './lockfile.js'
 import {
     MAX_IMPORT_COMPONENTS,
@@ -124,13 +124,39 @@ function slug(name: string): string {
     return text === '' ? 'component' : text
 }
 
-function evidenceOf(refs: LineRef[]): CodeEvidence[] {
-    return refs.slice(0, MAX_IMPORT_EVIDENCE).map((ref) => ({
-        path: ref.path.slice(0, PATH_MAX),
-        status: 'verified' as const,
-        start_line: ref.start_line,
-        end_line: ref.end_line,
-    }))
+function sentEvidence(result: CitationResult): CodeEvidence {
+    const out: CodeEvidence = {
+        path: result.path.slice(0, PATH_MAX),
+        status: result.status,
+        start_line: result.start_line,
+        end_line: result.end_line,
+    }
+    if (result.reason !== undefined) out.reason = result.reason.slice(0, REASON_MAX)
+    return out
+}
+
+/**
+ * The first `MAX_IMPORT_EVIDENCE` citations as sent, each checked with `checkCitation` against
+ * each of `names` in turn: `verified` when one check passes, otherwise `failed` with the first
+ * check's reason.
+ */
+async function evidenceOf(root: string, refs: LineRef[], names: string[]): Promise<CodeEvidence[]> {
+    const out: CodeEvidence[] = []
+    for (const ref of refs.slice(0, MAX_IMPORT_EVIDENCE)) {
+        let first: CitationResult | null = null
+        let passed: CitationResult | null = null
+        for (const name of names.length > 0 ? names : ['']) {
+            const result = await checkCitation(root, ref, name)
+            first ??= result
+            if (result.status === 'verified') {
+                passed = result
+                break
+            }
+            if (ref.match !== undefined) break
+        }
+        out.push(sentEvidence(passed ?? (first as CitationResult)))
+    }
+    return out
 }
 
 function clip(text: string | undefined, max: number): string | undefined {
@@ -144,6 +170,7 @@ function component(
     id: string,
     input: { name: string; type: UnitKind; description?: string | undefined; technology?: string | undefined },
     units: ScanUnit[],
+    evidenceFor: (unit: ScanUnit) => CodeEvidence[],
 ): Component {
     const first = units[0] as ScanUnit
     const out: Component = {
@@ -152,7 +179,7 @@ function component(
         type: input.type,
         scan_confidence: units.length === 1 ? first.state : 'proposed',
         unit_keys: units.map((unit) => unit.key),
-        evidence: evidenceOf(units.flatMap((unit) => unit.evidence)),
+        evidence: units.flatMap(evidenceFor).slice(0, MAX_IMPORT_EVIDENCE),
     }
     const technology = clip(input.technology, NAME_MAX) ?? first.technology ?? undefined
     if (technology !== undefined) out.technology = technology
@@ -162,14 +189,14 @@ function component(
     return out
 }
 
-function signalQuestion(signal: ScanSignal, owner: string, text?: string): Question {
+function signalQuestion(signal: ScanSignal, owner: string, evidence: CodeEvidence[], text?: string): Question {
     const hint = signal.hint === null ? '' : ` (${signal.hint})`
     const own = `${owner} may depend on ${signal.name}${hint}; what does it point at?`
     return {
         key: `question:${signal.key}`,
         text: (clip(text, QUESTION_TEXT_MAX) ?? own).slice(0, QUESTION_TEXT_MAX),
         signal_key: signal.key,
-        evidence: evidenceOf(signal.evidence),
+        evidence,
     }
 }
 
@@ -224,8 +251,19 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
         return id
     }
 
+    // Each unit's citations as sent, checked against its name or the token its reader matched.
+    const unitEvidence = new Map<string, CodeEvidence[]>()
+    for (const unit of sheet.units) unitEvidence.set(unit.key, await evidenceOf(root, unit.evidence, [unit.name]))
+    const evidenceFor = (unit: ScanUnit): CodeEvidence[] => unitEvidence.get(unit.key) ?? []
+    const ownerName = (signal: ScanSignal): string => byKey.get(signal.from)?.name ?? signal.from
+    // A signal's citations are checked against the name it carries (a variable or a package).
+    const signalEvidence = new Map<string, CodeEvidence[]>()
+    for (const signal of sheet.signals) signalEvidence.set(signal.key, await evidenceOf(root, signal.evidence, [signal.name]))
+    const questionFor = (signal: ScanSignal, text?: string): Question =>
+        signalQuestion(signal, ownerName(signal), signalEvidence.get(signal.key) ?? [], text)
+
     const add = (id: string, spec: Parameters<typeof component>[1], units: ScanUnit[]): void => {
-        components.push(component(id, spec, units))
+        components.push(component(id, spec, units, evidenceFor))
         for (const unit of units) unitComponent.set(unit.key, id)
     }
 
@@ -255,7 +293,6 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
 
     // Signals: each ends as a connection, a dismissal or a question.
     const signals = new Map(sheet.signals.map((signal) => [signal.key, signal]))
-    const ownerName = (signal: ScanSignal): string => byKey.get(signal.from)?.name ?? signal.from
     const connections: Connection[] = []
     const questions: Question[] = []
     const resolutions: Record<string, Resolution> = {}
@@ -290,7 +327,7 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
 
             if (resolution.kind === 'open_question') {
                 settled.add(signal.key)
-                questions.push(signalQuestion(signal, ownerName(signal), resolution.reason))
+                questions.push(questionFor(signal, resolution.reason))
                 resolutions[signal.key] = { kind: 'open_question' }
                 continue
             }
@@ -342,7 +379,7 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
 
     for (const signal of sheet.signals) {
         if (settled.has(signal.key)) continue
-        questions.push(signalQuestion(signal, ownerName(signal)))
+        questions.push(questionFor(signal))
         resolutions[signal.key] = { kind: 'open_question' }
     }
 
@@ -351,6 +388,13 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
         if (cited.length > 0) entries[unit.key] = cited
         const id = unitComponent.get(unit.key)
         if (id !== undefined) resolutions[`${COMPONENT_ID_KEY_PREFIX}${unit.key}`] = { kind: 'open_question', component_id: id }
+    }
+
+    // A declared connection's citations are checked against the names of both its ends.
+    const connectionEvidence = new Map<string, CodeEvidence[]>()
+    for (const connection of sheet.connections) {
+        const ends = [byKey.get(connection.source)?.name, byKey.get(connection.target)?.name].filter((name): name is string => name !== undefined)
+        connectionEvidence.set(connection.key, await evidenceOf(root, connection.evidence, ends))
     }
 
     const request: ImportProposalRequest = {
@@ -369,14 +413,14 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
             technology: unit.technology,
             state: unit.state,
             source: unit.source,
-            evidence: evidenceOf(unit.evidence),
+            evidence: evidenceFor(unit),
         })),
         unit_connections: sheet.connections.map((connection) => ({
             key: connection.key,
             source: connection.source,
             target: connection.target,
             protocol: connection.protocol,
-            evidence: evidenceOf(connection.evidence),
+            evidence: connectionEvidence.get(connection.key) ?? [],
         })),
         env_names: [...sheet.env_names],
         coverage: { signals_total: sheet.signals.length, signals_closed: closed, dismissed },

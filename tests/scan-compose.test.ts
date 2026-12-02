@@ -175,6 +175,51 @@ describe('readCompose', () => {
         expect(result.signals.map((s) => s.hint)).toEqual(['compose:db'])
     })
 
+    it('reads a version 1 file whose services sit at the top level', async () => {
+        await put(
+            'docker-compose.yml',
+            `configserver:
+  image: acme/config
+  ports:
+   - "8888:8888"
+
+accounts:
+  image: acme/accounts
+  links:
+   - configserver
+`,
+        )
+        const result = await run()
+        expect(result.units.map((u) => [u.key, u.name])).toEqual([
+            ['compose:configserver', 'configserver'],
+            ['compose:accounts', 'accounts'],
+        ])
+        expect(result.units[1]?.evidence).toEqual([{ path: 'docker-compose.yml', start_line: 6, end_line: 9 }])
+        expect(result.connections.map((c) => [c.source, c.target])).toEqual([['compose:accounts', 'compose:configserver']])
+        expect(result.connections[0]?.evidence).toEqual([{ path: 'docker-compose.yml', start_line: 9, end_line: 9 }])
+    })
+
+    it('does not read a top-level mapping as version 1 services when an entry runs nothing', async () => {
+        await put('docker-compose.yml', 'app:\n  image: x\nsettings:\n  debug: true\n')
+        await put('compose.override.yml', 'version: "2"\nweb:\n  image: x\n')
+        const result = await run()
+        expect(result.units).toEqual([])
+    })
+
+    it('drops a services entry that names no image, build or extends unless another file defines it', async () => {
+        await put(
+            'docker-compose.yml',
+            'services:\n  api:\n    image: x\n    links: [networks]\n  networks:\n    front-tier:\n      driver: bridge\n',
+        )
+        await put('docker-compose.override.yml', 'services:\n  api:\n    ports: ["80:80"]\n')
+        const result = await run()
+        expect(result.units.map((u) => [u.key, u.evidence.map((e) => e.path)])).toEqual([
+            ['compose:api', ['docker-compose.override.yml']],
+            ['compose:api', ['docker-compose.yml']],
+        ])
+        expect(result.connections).toEqual([])
+    })
+
     it('skips a file the reader cannot open as unreadable', async () => {
         await put('docker-compose.yml', 'services:\n  a:\n    image: x\n')
         const walked = await walkRepo(root)

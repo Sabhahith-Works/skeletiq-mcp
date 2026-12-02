@@ -56,7 +56,7 @@ describe('readManifests', () => {
         const result = await readManifests(walked.files, (rel) => readRepoFile(root, rel))
         const stripe = result.units.find((u) => u.key === 'third-party:Stripe')
         expect(stripe).toMatchObject({ kind: 'external', state: 'observed', name: 'Stripe' })
-        expect(stripe?.evidence).toEqual([{ path: 'package.json', start_line: 8, end_line: 8 }])
+        expect(stripe?.evidence).toEqual([{ path: 'package.json', start_line: 8, end_line: 8, match: { token: 'stripe', in: 'lines' } }])
     })
 
     it('treats a package without a start script or framework as a library', async () => {
@@ -94,7 +94,7 @@ describe('readManifests', () => {
         const result = await scan('python', readManifests)
         const pip = result.units.find((u) => u.key === 'manifest:pip')
         expect(pip?.technology).toBe('Django')
-        expect(pip?.evidence).toEqual([{ path: 'pip/requirements.txt', start_line: 2, end_line: 2 }])
+        expect(pip?.evidence).toEqual([{ path: 'pip/requirements.txt', start_line: 2, end_line: 2, match: { token: 'Django', in: 'lines' } }])
     })
 
     it('reads a pom.xml with two modules and finds the deployable one', async () => {
@@ -103,10 +103,38 @@ describe('readManifests', () => {
         expect(result.signals.map((s) => s.name)).toEqual(['postgresql'])
     })
 
-    it('cites one line for a framework listed in both pyproject tables', async () => {
+    it('cites the name line and one line for a framework listed in both pyproject tables', async () => {
         const result = await scan('python', readManifests)
         const both = result.units.find((u) => u.key === 'manifest:both')
-        expect(both?.evidence).toEqual([{ path: 'both/pyproject.toml', start_line: 4, end_line: 4 }])
+        expect(both?.evidence).toEqual([
+            { path: 'both/pyproject.toml', start_line: 2, end_line: 2 },
+            { path: 'both/pyproject.toml', start_line: 4, end_line: 4, match: { token: 'fastapi', in: 'lines' } },
+        ])
+    })
+
+    it('cites the line that states the name of a package.json and a go.mod', async () => {
+        const npm = await scan('npm', readManifests)
+        expect(npm.units.find((u) => u.name === 'api')?.evidence[0]).toEqual({ path: 'services/api/package.json', start_line: 2, end_line: 2 })
+        const go = await scan('go', readManifests)
+        expect(go.units[0]?.evidence[0]).toEqual({ path: 'go.mod', start_line: 1, end_line: 1 })
+    })
+
+    it('names a Maven module by its own artifactId, runs it by the Spring Boot plugin, and skips a parent pom', async () => {
+        const result = await scan('maven-boot', readManifests)
+        expect(result.units.map((u) => [u.key, u.name, u.technology])).toEqual([['manifest:gateway', 'edge-gateway', 'Spring Boot']])
+        expect(result.units[0]?.evidence).toEqual([
+            { path: 'gateway/pom.xml', start_line: 5, end_line: 5 },
+            { path: 'gateway/pom.xml', start_line: 15, end_line: 15, match: { token: 'spring-boot-maven-plugin', in: 'lines' } },
+        ])
+    })
+
+    it('runs a Gradle module by the Spring Boot plugin, cites its settings line, and skips the multi-project root', async () => {
+        const result = await scan('gradle', readManifests)
+        expect(result.units.map((u) => [u.key, u.name, u.technology])).toEqual([['manifest:orders', 'orders', 'Spring Boot']])
+        expect(result.units[0]?.evidence).toEqual([
+            { path: 'orders/build.gradle', start_line: 2, end_line: 2, match: { token: 'org.springframework.boot', in: 'lines' } },
+            { path: 'settings.gradle', start_line: 2, end_line: 2 },
+        ])
     })
 
     it('skips a manifest the reader cannot read as unreadable', async () => {
@@ -116,6 +144,13 @@ describe('readManifests', () => {
         expect(result.units).toEqual([])
         expect(result.skipped.length).toBeGreaterThan(0)
         expect(result.skipped.every((s) => s.reason === 'unreadable')).toBe(true)
+    })
+
+    it('skips a Gradle settings file the reader cannot read as unreadable', async () => {
+        const root = path.join(FIXTURES, 'gradle')
+        const walked = await walkRepo(root)
+        const result = await readManifests(walked.files, async (rel) => (rel === 'settings.gradle' ? null : readRepoFile(root, rel)))
+        expect(result.skipped).toContainEqual({ path: 'settings.gradle', reason: 'unreadable' })
     })
 
     it('skips an unparseable manifest with its reason', async () => {
@@ -140,6 +175,16 @@ describe('readDockerfiles', () => {
         expect(svc?.technology).toBe('node')
         expect(svc?.evidence.map((e) => e.start_line)).toEqual([8, 9, 10, 11])
         expect(result.units.filter((u) => u.key === 'dockerfile:svc')).toHaveLength(1)
+    })
+
+    it('names a unit past build-layout directories, cites the line naming it, and calls it observed', async () => {
+        const result = await scan('docker', readDockerfiles)
+        const billing = result.units.find((u) => u.key === 'dockerfile:billing/src/main/docker')
+        expect(billing).toMatchObject({ name: 'billing', state: 'observed' })
+        expect(billing?.evidence.map((e) => e.start_line)).toEqual([1, 3, 2])
+        // The instruction lines are checked against the folder that names the unit; the naming line against the name.
+        expect(billing?.evidence.map((e) => e.match)).toEqual([{ token: 'billing', in: 'path' }, { token: 'billing', in: 'path' }, undefined])
+        expect(result.units.find((u) => u.key === 'dockerfile:svc')?.state).toBe('observed')
     })
 
     it('names a database from a Dockerfile* base image', async () => {

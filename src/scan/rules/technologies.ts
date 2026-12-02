@@ -148,6 +148,15 @@ export const FRAMEWORK_DEPENDENCIES: Record<Ecosystem, Record<string, string>> =
     maven: {
         'spring-boot-starter-web': 'Spring Boot',
         'spring-boot-starter-webflux': 'Spring WebFlux',
+        // Spring Cloud server starters: each runs a server of its own.
+        'spring-cloud-starter-eureka-server': 'Spring Cloud Eureka Server',
+        'spring-cloud-starter-netflix-eureka-server': 'Spring Cloud Eureka Server',
+        'spring-cloud-starter-zuul': 'Spring Cloud Zuul',
+        'spring-cloud-starter-netflix-zuul': 'Spring Cloud Zuul',
+        'spring-cloud-config-server': 'Spring Cloud Config Server',
+        'spring-cloud-starter-oauth2': 'Spring Cloud OAuth2',
+        'spring-security-oauth2-authorization-server': 'Spring Authorization Server',
+        'spring-boot-starter-oauth2-authorization-server': 'Spring Authorization Server',
         'quarkus-resteasy': 'Quarkus',
         'micronaut-http-server-netty': 'Micronaut',
     },

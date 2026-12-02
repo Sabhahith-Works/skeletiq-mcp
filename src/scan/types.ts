@@ -57,11 +57,25 @@ export type RepoKeySource = 'remote' | 'folder'
 
 // ─── The fact sheet (local) ──────────────────────────────────────────
 
-/** A span of lines in one file, relative to the repo root. */
+/**
+ * The token a reader matched to find a part, and where that token sits: in the cited lines (an
+ * environment variable name, a package name, a start marker) or as a folder name in the cited
+ * file's path (the directory a build names). Local: never sent.
+ */
+export interface CitationMatch {
+    token: string
+    in: 'lines' | 'path'
+}
+
+/**
+ * A span of lines in one file, relative to the repo root. `match`, when set, is the token the
+ * citation is checked against; without it the citation is checked against the part's name.
+ */
 export interface LineRef {
     path: string
     start_line: number
     end_line: number
+    match?: CitationMatch
 }
 
 export interface RepoRef {

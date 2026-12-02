@@ -1,7 +1,8 @@
 /**
- * Reads Docker Compose files: one unit per `services` key, with `depends_on` and `links` as
- * declared connections. Environment values are read to find hosts that name another service and
- * are never stored; only the variable name is.
+ * Reads Docker Compose files: one unit per `services` key (or, in a version 1 file with no
+ * `services` key, per top-level key), with `depends_on` and `links` as declared connections.
+ * Environment values are read to find hosts that name another service and are never stored;
+ * only the variable name is.
  */
 
 import path from 'node:path'
@@ -22,9 +23,39 @@ function isComposeFile(rel: string): boolean {
     return COMPOSE_FILE.test(path.posix.basename(rel))
 }
 
+/** The services a compose document declares, and the key path that holds them. */
+export interface ComposeServices {
+    services: Record<string, unknown>
+    /** `['services']`, or `[]` for a version 1 file whose services sit at the top level. */
+    prefix: string[]
+}
+
+/** Whether a service entry says what to run: an `image`, a `build` or an `extends`. */
+export function definesService(body: unknown): boolean {
+    return isRecord(body) && ('image' in body || 'build' in body || 'extends' in body)
+}
+
+/**
+ * The `services` mapping of a compose document. A document with no `services` and no `version`
+ * key is read as a version 1 file when every top-level key not starting with `x-` holds a
+ * mapping with `image`, `build` or `extends`.
+ */
+export function composeServices(value: unknown): ComposeServices | null {
+    if (!isRecord(value)) return null
+    if ('services' in value) return isRecord(value.services) ? { services: value.services, prefix: ['services'] } : null
+    if ('version' in value) return null
+    const services: Record<string, unknown> = {}
+    for (const [name, body] of Object.entries(value)) {
+        if (name.startsWith('x-')) continue
+        if (!definesService(body)) return null
+        services[name] = body
+    }
+    return Object.keys(services).length === 0 ? null : { services, prefix: [] }
+}
+
 /** The span of a service block, widened upward to the line holding its key. */
-function serviceLines(rel: string, doc: ParsedYaml, name: string, textLines: string[]): LineRef | null {
-    const span = doc.linesOf(['services', name])
+function serviceLines(rel: string, doc: ParsedYaml, prefix: string[], name: string, textLines: string[]): LineRef | null {
+    const span = doc.linesOf([...prefix, name])
     if (!span) return null
     let start = span.start_line
     const keyLine = new RegExp(`^\\s*["']?${escapeRegExp(name)}["']?\\s*:`)
@@ -118,6 +149,9 @@ export const readCompose: Reader = async (files, read) => {
     // First pass: read and parse every compose file, and collect the service names per directory.
     const parsed: ParsedFile[] = []
     const namesByDir = new Map<string, Set<string>>()
+    // Names some file gives an image, a build or an extends. An entry with none of the three is
+    // only an override of one of these; on its own it is not a service.
+    const defined = new Set<string>()
     for (const file of files) {
         if (!isComposeFile(file.path)) continue
         try {
@@ -139,8 +173,9 @@ export const readCompose: Reader = async (files, read) => {
             }
             const used: unknown[] = []
             for (const doc of docs) {
-                if (!isRecord(doc.value) || !isRecord(doc.value.services)) continue
-                for (const [name, service] of Object.entries(doc.value.services)) {
+                const found = composeServices(doc.value)
+                if (!found) continue
+                for (const [name, service] of Object.entries(found.services)) {
                     used.push(name, isRecord(service) ? service.image : undefined)
                 }
             }
@@ -151,8 +186,12 @@ export const readCompose: Reader = async (files, read) => {
             const dir = path.posix.dirname(file.path)
             const names = namesByDir.get(dir) ?? new Set<string>()
             for (const doc of docs) {
-                if (!isRecord(doc.value) || !isRecord(doc.value.services)) continue
-                for (const name of Object.keys(doc.value.services)) names.add(name)
+                const found = composeServices(doc.value)
+                if (!found) continue
+                for (const [name, body] of Object.entries(found.services)) {
+                    names.add(name)
+                    if (definesService(body)) defined.add(name)
+                }
             }
             namesByDir.set(dir, names)
             parsed.push({ path: file.path, textLines: text.split(/\r?\n/), docs })
@@ -170,11 +209,13 @@ export const readCompose: Reader = async (files, read) => {
         try {
             const known = namesByDir.get(path.posix.dirname(file.path)) ?? new Set<string>()
             for (const doc of file.docs) {
-                if (!isRecord(doc.value) || !isRecord(doc.value.services)) continue
-                const services = doc.value.services
+                const found = composeServices(doc.value)
+                if (!found) continue
+                const { services, prefix } = found
                 for (const name of Object.keys(services)) {
                     const service = services[name]
-                    const evidence = serviceLines(file.path, doc, name, file.textLines)
+                    if (!defined.has(name)) continue
+                    const evidence = serviceLines(file.path, doc, prefix, name, file.textLines)
                     if (!evidence) continue
                     const body = isRecord(service) ? service : {}
                     const unitKey = `compose:${name}`
@@ -203,11 +244,11 @@ export const readCompose: Reader = async (files, read) => {
                     }
                     const seen = new Set<string>()
                     for (const { target, path: keyPath } of targets) {
-                        if (target === name || !known.has(target)) continue
+                        if (target === name || !known.has(target) || !defined.has(target)) continue
                         const connectionKey = `${unitKey}->compose:${target}`
                         if (seen.has(connectionKey)) continue
                         seen.add(connectionKey)
-                        const span = doc.linesOf(['services', name, ...keyPath]) ?? evidence
+                        const span = doc.linesOf([...prefix, name, ...keyPath]) ?? evidence
                         connections.push({
                             key: connectionKey,
                             source: unitKey,
@@ -222,9 +263,9 @@ export const readCompose: Reader = async (files, read) => {
                         if (entry.value === null) continue
                         const host = hostOf(entry.value)
                         if (!host || host.host === name.toLowerCase()) continue
-                        const target = [...known].find((n) => n.toLowerCase() === host.host)
+                        const target = [...known].find((n) => n.toLowerCase() === host.host && defined.has(n))
                         if (!target || target === name) continue
-                        const span = doc.linesOf(['services', name, 'environment', ...entry.path]) ?? evidence
+                        const span = doc.linesOf([...prefix, name, 'environment', ...entry.path]) ?? evidence
                         signals.push({
                             key: `signal:${unitKey}:${entry.name}`,
                             from: unitKey,

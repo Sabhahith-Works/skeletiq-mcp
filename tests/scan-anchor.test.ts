@@ -69,6 +69,28 @@ describe('checkCitation', () => {
         expect(result.status).toBe('failed')
         expect(result.reason).toBe(`file too large (over ${MAX_SCAN_FILE_BYTES} bytes)`)
     })
+
+    it('checks a citation against the token the scan matched, not the name', async () => {
+        await put('.env.example', 'ANTHROPIC_API_KEY=\nOTHER=1\n')
+        const ref = { path: '.env.example', start_line: 1, end_line: 1 }
+        expect((await checkCitation(root, ref, 'Anthropic')).status).toBe('failed')
+        const matched = await checkCitation(root, { ...ref, match: { token: 'ANTHROPIC_API_KEY', in: 'lines' } }, 'Anthropic')
+        expect(matched.status).toBe('verified')
+        const elsewhere = await checkCitation(root, { ...ref, start_line: 2, end_line: 2, match: { token: 'ANTHROPIC_API_KEY', in: 'lines' } }, 'other')
+        expect(elsewhere).toMatchObject({ status: 'failed', reason: 'token not found in the cited lines' })
+    })
+
+    it('checks a folder token against the cited path and still reads the lines', async () => {
+        await put('apps/catalog-app/Dockerfile', 'FROM node:20\n')
+        const ref = { path: 'apps/catalog-app/Dockerfile', start_line: 1, end_line: 1 }
+        expect((await checkCitation(root, { ...ref, match: { token: 'Catalog-App', in: 'path' } }, 'x')).status).toBe('verified')
+        const other = await checkCitation(root, { ...ref, match: { token: 'orders', in: 'path' } }, 'x')
+        expect(other).toMatchObject({ status: 'failed', reason: 'folder not in the cited path' })
+        const fileName = await checkCitation(root, { ...ref, match: { token: 'Dockerfile', in: 'path' } }, 'x')
+        expect(fileName.status).toBe('failed')
+        const past = await checkCitation(root, { ...ref, start_line: 5, end_line: 5, match: { token: 'catalog-app', in: 'path' } }, 'x')
+        expect(past).toMatchObject({ status: 'failed', reason: 'cited lines are past the end of the file' })
+    })
 })
 
 describe('readLines', () => {

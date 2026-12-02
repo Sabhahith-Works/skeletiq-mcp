@@ -58,8 +58,10 @@ export const readEnvNames: Reader = async (files, read) => {
                 const service = matchEnvName(name)
                 if (service) {
                     const key = `third-party:${service.name}`
+                    // The variable name is what matched the service; the citation is checked against it.
+                    const cited: LineRef = { ...ref, match: { token: name, in: 'lines' } }
                     const existing = units.get(key)
-                    if (existing) existing.evidence.push(ref)
+                    if (existing) existing.evidence.push(cited)
                     else {
                         units.set(key, {
                             key,
@@ -70,7 +72,7 @@ export const readEnvNames: Reader = async (files, read) => {
                             technology: null,
                             state: 'observed',
                             source: SOURCE,
-                            evidence: [ref],
+                            evidence: [cited],
                         })
                     }
                     return

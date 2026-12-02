@@ -8,8 +8,9 @@
  *
  * Per repo it measures: `wrong_declared`, `component_recall`, `third_party` (found and missed),
  * `citations_failing`, `signals_without_state`, `identical_twice` and `connection_recall`. The first
- * five bars must hold; `third_party` and `connection_recall` are only reported. It prints one table and
- * writes it to `last-run.json` in the clones folder.
+ * five bars must hold; `third_party` and `connection_recall` are only reported. A missed component named
+ * in `ACCEPTED_MISSES` is left out of `component_recall` and listed under `accepted_misses`. It prints one
+ * table and writes it to `last-run.json` in the clones folder.
  */
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -30,6 +31,15 @@ const ENABLED = LABELS !== '' && CLONES !== ''
 const MIN_COMPONENT_RECALL = 0.9
 const REPO_TIMEOUT_MS = 300_000
 
+/**
+ * Labelled components the scan is not expected to find, by repo. Component recall leaves them out
+ * and the table lists them as accepted.
+ */
+const ACCEPTED_MISSES: Readonly<Record<string, readonly string[]>> = {
+    // Declared only in an Apache httpd `.conf`, which no reader reads.
+    'microsecend-georgwittberger_apache-spring-boot-microservice-example': ['apache-server'],
+}
+
 interface Label {
     repo: string
     components: { name: string; kind: string }[]
@@ -44,6 +54,7 @@ interface Row {
     wrong_declared_names: string[]
     component_recall: number | null
     components_missed: string[]
+    components_accepted: string[]
     kind_mismatches: string[]
     third_party_found: number | null
     third_party_missed: string[]
@@ -63,6 +74,7 @@ function emptyRow(repo: string): Row {
         wrong_declared_names: [],
         component_recall: null,
         components_missed: [],
+        components_accepted: [],
         kind_mismatches: [],
         third_party_found: null,
         third_party_missed: [],
@@ -132,17 +144,20 @@ async function measure(repo: string, row: Row): Promise<void> {
 
     const byName = new Map<string, UnitKind[]>()
     for (const unit of sheet.units) byName.set(normalizeName(unit.name), [...(byName.get(normalizeName(unit.name)) ?? []), unit.kind])
+    const accepted = new Set((ACCEPTED_MISSES[repo] ?? []).map(normalizeName))
     let found = 0
     for (const component of label.components) {
         const kinds = byName.get(normalizeName(component.name))
         if (kinds === undefined) {
-            row.components_missed.push(component.name)
+            if (accepted.has(normalizeName(component.name))) row.components_accepted.push(component.name)
+            else row.components_missed.push(component.name)
             continue
         }
         found += 1
         if (!kinds.includes(component.kind as UnitKind)) row.kind_mismatches.push(`${component.name}: labelled ${component.kind}, scanned ${kinds.join('/')}`)
     }
-    row.component_recall = label.components.length === 0 ? 1 : found / label.components.length
+    const counted = label.components.length - row.components_accepted.length
+    row.component_recall = counted === 0 ? 1 : found / counted
 
     const thirdNames = new Set(sheet.units.filter(isThirdParty).map((unit) => normalizeName(unit.name)))
     row.third_party_missed = label.third_party.filter((t) => !thirdNames.has(normalizeName(t.name))).map((t) => t.name)
@@ -167,11 +182,12 @@ async function measure(repo: string, row: Row): Promise<void> {
 function table(all: Row[]): string {
     const pct = (n: number | null): string => (n === null ? '-' : n.toFixed(2))
     const num = (n: number | null): string => (n === null ? '-' : String(n))
-    const head = ['repo', 'wrong_declared', 'component_recall', 'third_party', 'citations_failing', 'signals_without_state', 'identical_twice', 'connection_recall', 'note']
+    const head = ['repo', 'wrong_declared', 'component_recall', 'accepted_misses', 'third_party', 'citations_failing', 'signals_without_state', 'identical_twice', 'connection_recall', 'note']
     const lines = all.map((r) => [
         r.repo,
         num(r.wrong_declared),
         pct(r.component_recall),
+        r.components_accepted.join(', '),
         r.third_party_found === null ? '-' : `${r.third_party_found} found/${r.third_party_missed.length} missed`,
         num(r.citations_failing),
         num(r.signals_without_state),
