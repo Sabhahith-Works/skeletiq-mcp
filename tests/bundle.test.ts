@@ -3,6 +3,8 @@
  *
  * Builds `src/scan/parsers.ts` with tsup into a temp dir and checks the output imports none of
  * them, then checks `package.json` still lists two dependencies and ships the notices file.
+ * It also builds `src/index.ts` with `tsup.config.ts` and checks that the built server starts over
+ * stdio and lists `scan_repo` and `propose_import`.
  */
 
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
@@ -10,12 +12,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { Client } from '@modelcontextprotocol/client'
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { build } from 'tsup'
 import { describe, expect, it } from 'vitest'
 
 import { ParseError, createIgnore, parseToml, parseYamlDocuments } from '../src/scan/parsers.js'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
+const START_TIMEOUT_MS = 15_000
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as Record<string, unknown>
 
 describe('bundled parsers', () => {
@@ -54,6 +59,49 @@ describe('bundled parsers', () => {
         ])
         expect(pkg.files).toContain('THIRD-PARTY-NOTICES.md')
     })
+})
+
+describe('built server', () => {
+    it('the built server starts and lists its tools', async () => {
+        // Inside the package so the built file resolves its external dependencies from node_modules.
+        const outDir = mkdtempSync(join(root, 'node_modules', '.skeletiq-start-'))
+        let client: Client | undefined
+        try {
+            await build({
+                config: join(root, 'tsup.config.ts'),
+                outDir,
+                silent: true,
+            })
+            const transport = new StdioClientTransport({
+                command: process.execPath,
+                args: [join(outDir, 'index.js')],
+                env: {
+                    ...(process.env as Record<string, string>),
+                    SKELETIQ_API_KEY: 'skq_test_bundle',
+                    SKELETIQ_API_URL: 'http://127.0.0.1:9',
+                },
+                stderr: 'pipe',
+            })
+            let stderr = ''
+            transport.stderr?.on('data', (chunk: Buffer) => {
+                stderr += chunk.toString()
+            })
+            client = new Client({ name: 'bundle-test', version: '0.0.0' })
+            try {
+                await client.connect(transport, { timeout: START_TIMEOUT_MS })
+                const { tools } = await client.listTools(undefined, { timeout: START_TIMEOUT_MS })
+                const names = tools.map((t) => t.name)
+                expect(names).toContain('scan_repo')
+                expect(names).toContain('propose_import')
+            } catch (err) {
+                throw new Error(`built server did not start: ${String(err)}\nstderr: ${stderr}`)
+            }
+            expect(stderr).not.toContain('Dynamic require')
+        } finally {
+            await client?.close().catch(() => undefined)
+            rmSync(outDir, { recursive: true, force: true })
+        }
+    }, 20_000)
 })
 
 describe('parser wrappers', () => {
