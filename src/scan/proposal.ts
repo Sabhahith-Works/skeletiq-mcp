@@ -330,7 +330,7 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
         problems.push(`${declaredOverCap} declared connections were not sent as connections (the limit is ${MAX_IMPORT_CONNECTIONS}); they stay in the scan.`)
     }
 
-    let resolvedOverCap = 0
+    const overCapSignals = new Set<string>()
     if (input.grouping === 'agent') {
         for (const resolution of input.resolutions ?? []) {
             const signal = signals.get(resolution.signal_key)
@@ -338,7 +338,7 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
                 problems.push(`Resolution for ${resolution.signal_key}: no such signal in the scan; it was ignored.`)
                 continue
             }
-            if (settled.has(signal.key)) {
+            if (settled.has(signal.key) || overCapSignals.has(signal.key)) {
                 problems.push(`Signal ${signal.key} was resolved twice; only the first counts.`)
                 continue
             }
@@ -374,7 +374,7 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
             }
             const declaredKey = declaredPairs.get(`${sourceId}>${targetId}`)
             if (declaredKey === undefined && connections.length >= MAX_IMPORT_CONNECTIONS) {
-                resolvedOverCap += 1
+                overCapSignals.add(signal.key)
                 continue
             }
             const sourceRefs = resolution.source_refs ?? signal.evidence
@@ -416,8 +416,8 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
         }
     }
 
-    if (resolvedOverCap > 0) {
-        problems.push(`${resolvedOverCap} resolved connections were not sent (the limit is ${MAX_IMPORT_CONNECTIONS}); their signals stay open questions.`)
+    if (overCapSignals.size > 0) {
+        problems.push(`${overCapSignals.size} resolved connections were not sent (the limit is ${MAX_IMPORT_CONNECTIONS}); their signals stay open questions.`)
     }
 
     for (const signal of sheet.signals) {

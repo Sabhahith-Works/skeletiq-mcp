@@ -280,7 +280,7 @@ describe('the proposal', () => {
         const built = await buildProposal(root, sheet({ units: manyUnits(24), connections: allPairs(24), signals: [] }), { grouping: 'scan_only' })
         expect(built.request.connections).toHaveLength(500)
         expect(built.request.unit_connections).toHaveLength(552)
-        expect(built.problems.some((line) => line.includes('52') && line.includes('500'))).toBe(true)
+        expect(built.problems).toContain('52 declared connections were not sent as connections (the limit is 500); they stay in the scan.')
     })
 
     it('a resolution past the limit stays an open question', async () => {
@@ -299,7 +299,48 @@ describe('the proposal', () => {
         expect(built.request.connections!.some((c) => c.signal_key === key)).toBe(false)
         expect(built.request.open_questions!.some((q) => JSON.stringify(q).includes(key))).toBe(true)
         expect(built.lock.resolutions[key]).toEqual({ kind: 'open_question' })
-        expect(built.problems.some((line) => line.includes('1 resolved connections'))).toBe(true)
+        expect(built.problems).toContain('1 resolved connections were not sent (the limit is 500); their signals stay open questions.')
+        expect(capProblems(built.request)).toEqual([])
+    })
+
+    it('a signal resolved twice past the limit is counted once', async () => {
+        const fact = sheet({
+            units: [...manyUnits(24), unit('z')],
+            connections: allPairs(24).slice(0, 500),
+            signals: [signal('u0', 'Z_HOST')],
+        })
+        const key = fact.signals[0]!.key
+        const r = { signal_key: key, kind: 'connection' as const, target_unit_key: 'compose:z', target_refs: [{ path: 'docker-compose.yml', start_line: 1, end_line: 2 }] }
+        const built = await buildProposal(root, fact, { grouping: 'agent', components: [], resolutions: [r, r] })
+        expect(built.problems).toContain('1 resolved connections were not sent (the limit is 500); their signals stay open questions.')
+        expect(built.problems).toContain(`Signal ${key} was resolved twice; only the first counts.`)
+        expect(built.problems.some((line) => line.startsWith('2 resolved'))).toBe(false)
+        expect(built.request.open_questions!.filter((q) => JSON.stringify(q).includes(key))).toHaveLength(1)
+        expect(built.request.connections).toHaveLength(500)
+    })
+
+    it('several resolutions past the limit are counted', async () => {
+        const fact = sheet({
+            units: [...manyUnits(24), unit('z')],
+            connections: allPairs(24).slice(0, 500),
+            signals: [signal('u0', 'A_HOST'), signal('u1', 'B_HOST'), signal('u2', 'C_HOST'), signal('u0', 'D_HOST')],
+        })
+        const [a, b, c, d] = fact.signals.map((s) => s.key) as [string, string, string, string]
+        const refs = [{ path: 'docker-compose.yml', start_line: 1, end_line: 2 }]
+        const built = await buildProposal(root, fact, {
+            grouping: 'agent',
+            components: [],
+            resolutions: [
+                { signal_key: a, kind: 'connection', target_unit_key: 'compose:z', target_refs: refs },
+                { signal_key: b, kind: 'connection', target_unit_key: 'compose:z', target_refs: refs },
+                { signal_key: c, kind: 'connection', target_unit_key: 'compose:z', target_refs: refs },
+                { signal_key: d, kind: 'connection', target_unit_key: 'compose:u1', target_refs: refs },
+            ],
+        })
+        expect(built.problems).toContain('3 resolved connections were not sent (the limit is 500); their signals stay open questions.')
+        expect(built.lock.resolutions[d]).toEqual({ kind: 'connection', connection_key: 'compose:u0->compose:u1' })
+        expect(built.request.coverage!.signals_closed).toBe(1)
+        expect(built.request.open_questions).toHaveLength(3)
         expect(capProblems(built.request)).toEqual([])
     })
 
