@@ -289,3 +289,49 @@ describe('check_drift scan', () => {
         expect(edges).toEqual([expect.objectContaining({ source: 'Gateway', target: 'db' })])
     })
 })
+
+describe('check_drift default covers', () => {
+    const twoRepos = () => [
+        { id: 'c-own', name: 'Own', type: 'service', scan_keys: [`${sheet.repo.key}#service:own`] },
+        { id: 'c-other', name: 'Other', type: 'service', scan_keys: ['other/repo#service:other'] },
+        { id: 'c-plain', name: 'Plain', type: 'service' },
+    ]
+
+    it('takes covers from the import for the scanned repo', async () => {
+        await start(twoRepos())
+        const result = await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [] })
+
+        expect(sent().covers).toEqual(['c-own'])
+        expect(text(result)).toContain('covers was taken from the import: 1 parts belong to this repo')
+    })
+
+    it('never overrides an explicit covers', async () => {
+        await start(twoRepos())
+        const result = await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, covers: ['c-plain'], components: [] })
+
+        expect(sent().covers).toEqual(['c-plain'])
+        expect(text(result)).not.toContain('covers was taken from the import')
+    })
+
+    it('sends no covers when no imported part names this repo', async () => {
+        await start([{ id: 'c-other', name: 'Other', type: 'service', scan_keys: ['other/repo#service:other'] }])
+        const result = await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [] })
+
+        expect(sent().covers).toBeNull()
+        expect(text(result)).not.toContain('covers was taken from the import')
+    })
+
+    it('sends no covers when every imported part names this repo', async () => {
+        await start([{ id: 'c-own', name: 'Own', type: 'service', scan_keys: [`${sheet.repo.key}#service:own`] }])
+        await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [] })
+
+        expect(sent().covers).toBeNull()
+    })
+
+    it('sends no covers for a design with no imported part', async () => {
+        await start([{ id: 'c-plain', name: 'Plain', type: 'service' }])
+        await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [] })
+
+        expect(sent().covers).toBeNull()
+    })
+})

@@ -32,6 +32,26 @@ export interface DriftDesign {
     connections: DriftDesignConnection[]
 }
 
+/**
+ * The ids of the components whose scan keys name this repo, or null when the design has no part from
+ * any scan, has parts from only this repo, or has no part from this repo.
+ */
+export function defaultCovers(design: DriftDesign, repoKey: string): string[] | null {
+    const prefix = `${repoKey}#`
+    const own: string[] = []
+    let scanned = 0
+    let foreign = false
+    for (const component of design.components) {
+        const keys = component.scan_keys ?? []
+        if (keys.length === 0) continue
+        scanned += 1
+        if (keys.some((key) => key.startsWith(prefix))) own.push(component.id)
+        if (keys.some((key) => !key.startsWith(prefix))) foreign = true
+    }
+    if (scanned === 0 || !foreign || own.length === 0) return null
+    return own
+}
+
 export interface ScanExtraComponent {
     name: string
     type: string

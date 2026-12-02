@@ -24,7 +24,7 @@ import type { SkeletiqClient } from '../http/client.js'
 import { MAX_REFS_PER_CLAIM, evidenceRef, resolveRepoRoot, verifyEvidence, type EvidenceResult } from '../lib/evidence.js'
 import { factsFromRelease, type DesignResolver } from '../lib/resolve.js'
 import { failure, guard, ok, versionLine } from '../lib/result.js'
-import { MAX_DRIFT_EXTRA_COMPONENTS, MAX_DRIFT_EXTRA_CONNECTIONS, scanForDrift, type ScanDriftResult } from '../scan/drift.js'
+import { MAX_DRIFT_EXTRA_COMPONENTS, MAX_DRIFT_EXTRA_CONNECTIONS, defaultCovers, scanForDrift, type ScanDriftResult } from '../scan/drift.js'
 import { MAX_SCAN_FILES, READ_ERROR_REASONS, SCAN_DEADLINE_MS } from '../scan/limits.js'
 import { scanRepo } from '../scan/scan.js'
 import { describeHits, findSecrets, type SecretHit } from '../scan/secrets.js'
@@ -187,6 +187,8 @@ export function registerCheckDrift(server: McpServer, client: SkeletiqClient, re
 
                 const outcome = scan === false ? ({ status: 'off' } as const) : await localScan(root, resolver, resolved.architectureId)
                 const scanned = outcome.status === 'ready' ? outcome.result : null
+                const importCovers = covers === undefined && outcome.status === 'ready' ? outcome.defaultCovers : null
+                const sentCovers = covers ?? importCovers
                 const agentComponents = extra_components ?? []
                 const agentConnections = extra_connections ?? []
                 const sentScanComponents = scanned
@@ -207,7 +209,7 @@ export function registerCheckDrift(server: McpServer, client: SkeletiqClient, re
                     await client.request<unknown>(`/architectures/${resolved.architectureId}/drift-check`, {
                         method: 'POST',
                         body: {
-                            covers: covers ?? null,
+                            covers: sentCovers ?? null,
                             components: checked,
                             extra_components: merged(agentComponents, sentScanComponents),
                             extra_connections: merged(agentConnections, sentScanConnections),
@@ -318,6 +320,10 @@ export function registerCheckDrift(server: McpServer, client: SkeletiqClient, re
                     }
                 }
 
+                if (importCovers) {
+                    lines.push('', `covers was taken from the import: ${importCovers.length} parts belong to this repo.`)
+                }
+
                 if (report.elsewhere.length) {
                     lines.push('')
                     lines.push(
@@ -360,7 +366,7 @@ type ScanOutcome =
     | { status: 'off' }
     | { status: 'skipped'; text: string }
     | { status: 'refused'; text: string }
-    | { status: 'ready'; result: ScanDriftResult; sheet: FactSheet }
+    | { status: 'ready'; result: ScanDriftResult; sheet: FactSheet; defaultCovers: string[] | null }
 
 function describeSecretHits(hits: SecretHit[]): string {
     const [, ...rest] = describeHits(hits).split('\n')
@@ -394,10 +400,11 @@ async function localScan(root: string, resolver: DesignResolver, architectureId:
     }
 
     try {
-        const result = scanForDrift(sheet, {
+        const driftDesign = {
             components: design.architecture_json.components ?? [],
             connections: design.architecture_json.connections ?? [],
-        })
+        }
+        const result = scanForDrift(sheet, driftDesign)
         const probe = {
             extra_components: result.extra_components.map((extra, index) => ({
                 ...extra,
@@ -410,7 +417,7 @@ async function localScan(root: string, resolver: DesignResolver, architectureId:
         }
         const hits = findSecrets(probe)
         if (hits.length > 0) return { status: 'refused', text: describeSecretHits(hits) }
-        return { status: 'ready', result, sheet }
+        return { status: 'ready', result, sheet, defaultCovers: defaultCovers(driftDesign, sheet.repo.key) }
     } catch (error) {
         return { status: 'skipped', text: `The local scan was skipped: ${error instanceof Error ? error.message : String(error)}. ${RETRY_STEP}` }
     }
