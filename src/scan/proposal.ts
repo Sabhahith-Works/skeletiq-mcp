@@ -21,6 +21,12 @@ import {
     MAX_IMPORT_UNIT_KEYS_PER_COMPONENT,
     MAX_IMPORT_UNITS,
     IMPORT_SCHEMA_VERSION,
+    DESCRIPTION_MAX,
+    NAME_MAX,
+    PATH_MAX,
+    PROTOCOL_MAX,
+    QUESTION_MAX,
+    REASON_MAX,
     type CodeEvidence,
     type FactSheet,
     type ImportProposalRequest,
@@ -83,19 +89,6 @@ export const COMPONENT_ID_KEY_PREFIX = 'component:'
 
 const ID_PATTERN = /^imp_[a-z0-9_]+$/
 const ID_SLUG_MAX = 120
-// Each cap below repeats a private cap in ./types.ts (named in the comment); keep them equal.
-/** types.ts QUESTION_MAX */
-const QUESTION_TEXT_MAX = 500
-/** types.ts DESCRIPTION_MAX */
-const DESCRIPTION_MAX = 600
-/** types.ts NAME_MAX */
-const NAME_MAX = 255
-/** types.ts PATH_MAX */
-const PATH_MAX = 512
-/** types.ts REASON_MAX */
-const REASON_MAX = 200
-/** types.ts PROTOCOL_MAX */
-const PROTOCOL_MAX = 64
 
 /** JSON with object keys sorted, so equal values serialise to equal text. */
 export function canonicalJson(value: unknown): string {
@@ -194,7 +187,7 @@ function signalQuestion(signal: ScanSignal, owner: string, evidence: CodeEvidenc
     const own = `${owner} may depend on ${signal.name}${hint}; what does it point at?`
     return {
         key: `question:${signal.key}`,
-        text: (clip(text, QUESTION_TEXT_MAX) ?? own).slice(0, QUESTION_TEXT_MAX),
+        text: (clip(text, QUESTION_MAX) ?? own).slice(0, QUESTION_MAX),
         signal_key: signal.key,
         evidence,
     }
@@ -301,6 +294,42 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
     let dismissed = 0
     const settled = new Set<string>()
 
+    // A declared connection's citations are checked against the names of both its ends.
+    const connectionEvidence = new Map<string, CodeEvidence[]>()
+    for (const connection of sheet.connections) {
+        const ends = [byKey.get(connection.source)?.name, byKey.get(connection.target)?.name].filter((name): name is string => name !== undefined)
+        connectionEvidence.set(connection.key, await evidenceOf(root, connection.evidence, ends))
+    }
+
+    // Declared connections come from the sheet; one is sent per pair of components.
+    const declaredPairs = new Map<string, string>()
+    let declaredOverCap = 0
+    for (const connection of sheet.connections) {
+        const sourceId = unitComponent.get(connection.source)
+        const targetId = unitComponent.get(connection.target)
+        if (sourceId === undefined || targetId === undefined || sourceId === targetId) continue
+        const pair = `${sourceId}>${targetId}`
+        if (declaredPairs.has(pair)) continue
+        if (connections.length >= MAX_IMPORT_CONNECTIONS) {
+            declaredOverCap += 1
+            continue
+        }
+        declaredPairs.set(pair, connection.key)
+        const out: Connection = {
+            key: connection.key,
+            source: sourceId,
+            target: targetId,
+            scan_confidence: 'declared',
+            evidence: connectionEvidence.get(connection.key) ?? [],
+        }
+        const protocol = clip(connection.protocol ?? undefined, PROTOCOL_MAX)
+        if (protocol !== undefined) out.protocol = protocol
+        connections.push(out)
+    }
+    if (declaredOverCap > 0) {
+        problems.push(`${declaredOverCap} declared connections were not sent as connections (the limit is ${MAX_IMPORT_CONNECTIONS}); they stay in the scan.`)
+    }
+
     if (input.grouping === 'agent') {
         for (const resolution of input.resolutions ?? []) {
             const signal = signals.get(resolution.signal_key)
@@ -347,6 +376,11 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
             const anchor = await checkAnchor(root, { sourceRefs, sourceName: source.name, targetRefs, targetName: target.name })
             settled.add(signal.key)
             closed += 1
+            const declaredKey = declaredPairs.get(`${sourceId}>${targetId}`)
+            if (declaredKey !== undefined) {
+                resolutions[signal.key] = { kind: 'connection', connection_key: declaredKey }
+                continue
+            }
             const connectionKey = `connection:${signal.key}`
             const out: Connection = {
                 key: connectionKey,
@@ -388,13 +422,6 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
         if (cited.length > 0) entries[unit.key] = cited
         const id = unitComponent.get(unit.key)
         if (id !== undefined) resolutions[`${COMPONENT_ID_KEY_PREFIX}${unit.key}`] = { kind: 'open_question', component_id: id }
-    }
-
-    // A declared connection's citations are checked against the names of both its ends.
-    const connectionEvidence = new Map<string, CodeEvidence[]>()
-    for (const connection of sheet.connections) {
-        const ends = [byKey.get(connection.source)?.name, byKey.get(connection.target)?.name].filter((name): name is string => name !== undefined)
-        connectionEvidence.set(connection.key, await evidenceOf(root, connection.evidence, ends))
     }
 
     const request: ImportProposalRequest = {

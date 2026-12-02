@@ -33,15 +33,15 @@ export const MAX_IMPORT_PAYLOAD_BYTES = 900_000
 
 /** Field caps the API declares without naming a constant for them. */
 const KEY_MAX = 512
-const PATH_MAX = 512
-const NAME_MAX = 255
+export const PATH_MAX = 512
+export const NAME_MAX = 255
 const COMPONENT_ID_MAX = 200
-const PROTOCOL_MAX = 64
+export const PROTOCOL_MAX = 64
 const SOURCE_MAX = 64
 const COMMIT_MAX = 64
-const REASON_MAX = 200
-const DESCRIPTION_MAX = 600
-const QUESTION_MAX = 500
+export const REASON_MAX = 200
+export const DESCRIPTION_MAX = 600
+export const QUESTION_MAX = 500
 
 // ─── Vocabularies ────────────────────────────────────────────────────
 

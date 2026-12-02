@@ -208,6 +208,67 @@ describe('the proposal', () => {
         expect(built.request.units?.every((u) => u.state === 'observed')).toBe(true)
     })
 
+    const declaredEdge = (source: string, target: string, protocol: string | null = null) => ({
+        key: `compose:${source}->compose:${target}`,
+        source: `compose:${source}`,
+        target: `compose:${target}`,
+        protocol,
+        evidence: [{ path: 'docker-compose.yml', start_line: 1, end_line: 2 }],
+    })
+
+    it('declared connections enter the proposal as declared', async () => {
+        const built = await buildProposal(root, sheet({ connections: [declaredEdge('api', 'db')] }), { grouping: 'scan_only' })
+        expect(built.request.connections).toHaveLength(1)
+        const sent = built.request.connections![0]!
+        expect(sent.key).toBe('compose:api->compose:db')
+        expect(sent.source).toBe('imp_api')
+        expect(sent.target).toBe('imp_db')
+        expect(sent.scan_confidence).toBe('declared')
+        expect(sent).not.toHaveProperty('signal_key')
+        expect(built.request.unit_connections).toHaveLength(1)
+        expect(built.request.unit_connections![0]!.key).toBe('compose:api->compose:db')
+    })
+
+    it('a declared connection inside one component is not sent', async () => {
+        const built = await buildProposal(root, sheet({ connections: [declaredEdge('api', 'db')] }), {
+            grouping: 'agent',
+            components: [{ name: 'Both', type: 'service', unit_keys: ['compose:api', 'compose:db'] }],
+        })
+        expect(built.request.connections).toEqual([])
+        expect(built.request.unit_connections).toHaveLength(1)
+    })
+
+    it('two declared connections onto one component pair send one', async () => {
+        const fact = sheet({
+            units: [unit('api'), unit('api2'), unit('db', { kind: 'database' })],
+            connections: [declaredEdge('api', 'db'), declaredEdge('api2', 'db')],
+        })
+        const built = await buildProposal(root, fact, {
+            grouping: 'agent',
+            components: [{ name: 'Api', type: 'service', unit_keys: ['compose:api', 'compose:api2'] }],
+        })
+        expect(built.request.connections).toHaveLength(1)
+        expect(built.request.connections![0]!.key).toBe('compose:api->compose:db')
+        expect(built.request.unit_connections).toHaveLength(2)
+    })
+
+    it('a resolution onto a declared pair adds no second connection and coverage still adds up', async () => {
+        const fact = sheet({ connections: [declaredEdge('api', 'db')] })
+        const built = await buildProposal(root, fact, {
+            grouping: 'agent',
+            components: [],
+            resolutions: [
+                { signal_key: fact.signals[0]!.key, kind: 'connection', target_unit_key: 'compose:db', target_refs: [{ path: 'docker-compose.yml', start_line: 1, end_line: 2 }] },
+            ],
+        })
+        expect(built.request.connections).toHaveLength(1)
+        expect(built.request.connections![0]!.scan_confidence).toBe('declared')
+        expect(built.lock.resolutions[fact.signals[0]!.key]).toEqual({ kind: 'connection', connection_key: 'compose:api->compose:db' })
+        const coverage = built.request.coverage!
+        expect(coverage.signals_closed).toBe(1)
+        expect(coverage.signals_closed! + coverage.dismissed! + built.request.open_questions!.length).toBe(coverage.signals_total)
+    })
+
     it('scan-only leaves every signal an open question', async () => {
         const built = await buildProposal(root, sheet(), { grouping: 'scan_only' })
         expect(built.request.components).toHaveLength(2)
