@@ -24,6 +24,11 @@ import type { SkeletiqClient } from '../http/client.js'
 import { MAX_REFS_PER_CLAIM, evidenceRef, resolveRepoRoot, verifyEvidence, type EvidenceResult } from '../lib/evidence.js'
 import { factsFromRelease, type DesignResolver } from '../lib/resolve.js'
 import { failure, guard, ok, versionLine } from '../lib/result.js'
+import { MAX_DRIFT_EXTRA_COMPONENTS, MAX_DRIFT_EXTRA_CONNECTIONS, scanForDrift, type ScanDriftResult } from '../scan/drift.js'
+import { MAX_SCAN_FILES, READ_ERROR_REASONS, SCAN_DEADLINE_MS } from '../scan/limits.js'
+import { scanRepo } from '../scan/scan.js'
+import { describeHits, findSecrets, type SecretHit } from '../scan/secrets.js'
+import type { FactSheet } from '../scan/types.js'
 import { DriftSchema } from '../wire/schemas.js'
 
 const input = z.object({
@@ -73,7 +78,7 @@ const input = z.object({
                 technology: z.string().max(255).optional(),
             }),
         )
-        .max(200)
+        .max(MAX_DRIFT_EXTRA_COMPONENTS)
         .optional()
         .describe('Things in the code that the design does not contain.'),
     extra_connections: z
@@ -84,12 +89,19 @@ const input = z.object({
                 protocol: z.string().max(64).optional(),
             }),
         )
-        .max(500)
+        .max(MAX_DRIFT_EXTRA_CONNECTIONS)
         .optional()
         .describe(
             'Edges in the code the design does not have, each from the caller to the callee: the component ' +
                 'that holds the client is the source, including a consumer reading a queue. Endpoints may be ' +
                 'component ids or names.',
+        ),
+    scan: z
+        .boolean()
+        .optional()
+        .describe(
+            'Scan this repository for the parts the design names, and send what the scan found with the report. ' +
+                'Defaults to true. The scan runs on this machine and starts no process.',
         ),
     fitness: z
         .array(
@@ -122,6 +134,7 @@ const output = z.object({
     extra_components: z.array(z.looseObject({ name: z.string() })),
     extra_connections: z.array(z.looseObject({ source: z.string(), target: z.string() })),
     counts: z.record(z.string(), z.number()),
+    scan: z.record(z.string(), z.unknown()).optional(),
     evidence_checked: z.boolean(),
     unverified: refs,
     fitness_failing: z.array(z.string()),
@@ -139,13 +152,12 @@ export function registerCheckDrift(server: McpServer, client: SkeletiqClient, re
             description:
                 'Tell SkeletIQ which components you have built and get back what is missing, what is only ' +
                 'half done, and what exists in the code but not in the design. Declare `covers` when this ' +
-                'repository implements only part of the design. This changes nothing in SkeletIQ — an agent ' +
-                'never writes back to a design.',
+                'repository implements only part of the design. This never changes your design.',
             inputSchema: input,
             outputSchema: output,
             annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
         },
-        async ({ project_id, version, repo_root, covers, components, extra_components, extra_connections, fitness }) =>
+        async ({ project_id, version, repo_root, covers, components, extra_components, extra_connections, scan, fitness }) =>
             guard(async () => {
                 const requested = repo_root ?? process.cwd()
                 const root = await resolveRepoRoot(requested)
@@ -173,19 +185,46 @@ export function registerCheckDrift(server: McpServer, client: SkeletiqClient, re
                 const project = await resolver.resolveProject(project_id)
                 const resolved = await resolver.resolveVersion(project.id, version)
 
+                const outcome = scan === false ? ({ status: 'off' } as const) : await localScan(root, resolver, resolved.architectureId)
+                const scanned = outcome.status === 'ready' ? outcome.result : null
+                const agentComponents = extra_components ?? []
+                const agentConnections = extra_connections ?? []
+                const sentScanComponents = scanned
+                    ? scanned.extra_components.slice(0, Math.max(0, MAX_DRIFT_EXTRA_COMPONENTS - agentComponents.length))
+                    : []
+                const sentScanConnections = scanned
+                    ? scanned.extra_connections.slice(0, Math.max(0, MAX_DRIFT_EXTRA_CONNECTIONS - agentConnections.length))
+                    : []
+                const leftOut = scanned
+                    ? scanned.extra_components.length -
+                      sentScanComponents.length +
+                      (scanned.extra_connections.length - sentScanConnections.length)
+                    : 0
+                const merged = (agent: unknown[], fromScan: unknown[]) =>
+                    agent.length + fromScan.length === 0 ? null : [...agent, ...fromScan]
+
                 const report = DriftSchema.parse(
                     await client.request<unknown>(`/architectures/${resolved.architectureId}/drift-check`, {
                         method: 'POST',
                         body: {
                             covers: covers ?? null,
                             components: checked,
-                            extra_components: extra_components ?? null,
-                            extra_connections: extra_connections ?? null,
+                            extra_components: merged(agentComponents, sentScanComponents),
+                            extra_connections: merged(agentConnections, sentScanConnections),
                             fitness: fitnessChecked,
+                            ...(scanned
+                                ? {
+                                      scan_found: scanned.scan_found,
+                                      ...(scanned.scan_missing === null ? {} : { scan_missing: scanned.scan_missing }),
+                                      ...(scanned.scan_commit === null ? {} : { scan_commit: scanned.scan_commit }),
+                                      ...(scanned.scan_withheld === null ? {} : { scan_withheld: scanned.scan_withheld }),
+                                  }
+                                : {}),
                         },
                     }),
                 )
 
+                const sheetNote = scanned && outcome.status === 'ready' ? withheldNote(scanned, outcome.sheet) : null
                 const facts = factsFromRelease(resolved, report.release)
                 const structured = {
                     architecture_id: report.architecture_id,
@@ -202,6 +241,7 @@ export function registerCheckDrift(server: McpServer, client: SkeletiqClient, re
                     extra_components: report.extra_components,
                     extra_connections: report.extra_connections,
                     counts: report.counts,
+                    ...(report.scan ? { scan: report.scan as Record<string, unknown> } : {}),
                     evidence_checked: report.evidence_checked === true,
                     unverified: report.unverified ?? [],
                     fitness_failing: report.fitness_failing ?? [],
@@ -243,6 +283,24 @@ export function registerCheckDrift(server: McpServer, client: SkeletiqClient, re
                             .map((c) => `${c.source} → ${c.target}`)
                             .join(', ')}`,
                     )
+                }
+
+                if (report.scan) {
+                    const foundNew = report.scan.found_new ?? []
+                    const notFound = report.scan.not_found_existing ?? []
+                    if (foundNew.length || notFound.length) {
+                        lines.push('')
+                        lines.push('Found by the scan:')
+                        if (foundNew.length) lines.push(`- Parts still to build that are in the code (${foundNew.length}): ${named(foundNew)}`)
+                        if (notFound.length) lines.push(`- No longer found in code (${notFound.length}): ${named(notFound)}`)
+                    }
+                    if (sheetNote) lines.push('', sheetNote)
+                }
+                if (outcome.status === 'skipped' || outcome.status === 'refused') {
+                    lines.push('', outcome.text)
+                }
+                if (leftOut > 0) {
+                    lines.push(`${leftOut} item(s) the scan found were left out of the report to stay within its limits.`)
                 }
 
                 if (report.unknown_ids.length) {
@@ -290,4 +348,93 @@ function push(lines: string[], label: string, refs: { id: string; name: string }
     const shown = refs.map((ref) => `${ref.name} (${ref.id})`).join(', ')
     const more = total !== undefined && total > refs.length ? ` — and ${total - refs.length} more` : ''
     lines.push(`${label} (${total ?? refs.length}): ${shown}${more}`)
+}
+
+function named(refs: { id: string; name: string }[]): string {
+    return refs.map((ref) => `${ref.name} (${ref.id})`).join(', ')
+}
+
+const RETRY_STEP = 'Run check_drift again, or pass scan: false.'
+
+type ScanOutcome =
+    | { status: 'off' }
+    | { status: 'skipped'; text: string }
+    | { status: 'refused'; text: string }
+    | { status: 'ready'; result: ScanDriftResult; sheet: FactSheet }
+
+function describeSecretHits(hits: SecretHit[]): string {
+    const [, ...rest] = describeHits(hits).split('\n')
+    return [
+        `The scan's findings were left out of the report because ${hits.length} value(s) look like a secret:`,
+        ...rest,
+        'Rename or remove what is listed, or pass scan: false.',
+    ].join('\n')
+}
+
+/** Runs the scan and the design fetch; a failure of either leaves the agent's report as it is. */
+async function localScan(root: string, resolver: DesignResolver, architectureId: string): Promise<ScanOutcome> {
+    let sheet: FactSheet
+    try {
+        sheet = await scanRepo(root)
+    } catch (error) {
+        return { status: 'skipped', text: `The local scan was skipped: ${error instanceof Error ? error.message : String(error)}. ${RETRY_STEP}` }
+    }
+    if (sheet.units.length === 0 && sheet.connections.length === 0 && sheet.signals.length === 0) {
+        return { status: 'skipped', text: 'The local scan was skipped: it found no declared file to read in this repository.' }
+    }
+
+    let design: Awaited<ReturnType<DesignResolver['design']>>
+    try {
+        design = await resolver.design(architectureId)
+    } catch (error) {
+        return {
+            status: 'skipped',
+            text: `The local scan was skipped: the design could not be read (${error instanceof Error ? error.message : String(error)}). ${RETRY_STEP}`,
+        }
+    }
+
+    try {
+        const result = scanForDrift(sheet, {
+            components: design.architecture_json.components ?? [],
+            connections: design.architecture_json.connections ?? [],
+        })
+        const probe = {
+            extra_components: result.extra_components.map((extra, index) => ({
+                ...extra,
+                evidence: result.extra_component_paths[index] ? [{ path: result.extra_component_paths[index] }] : [],
+            })),
+            extra_connections: result.extra_connections.map((extra, index) => ({
+                ...extra,
+                evidence: result.extra_connection_paths[index] ? [{ path: result.extra_connection_paths[index] }] : [],
+            })),
+        }
+        const hits = findSecrets(probe)
+        if (hits.length > 0) return { status: 'refused', text: describeSecretHits(hits) }
+        return { status: 'ready', result, sheet }
+    } catch (error) {
+        return { status: 'skipped', text: `The local scan was skipped: ${error instanceof Error ? error.message : String(error)}. ${RETRY_STEP}` }
+    }
+}
+
+/** The approved sentence for a scan that could not say which parts are gone. */
+function withheldNote(result: ScanDriftResult, sheet: FactSheet): string | null {
+    if (result.scan_withheld === 'cut_short') {
+        const limit =
+            (sheet.skipped_counts['deadline'] ?? 0) > 0
+                ? `its ${SCAN_DEADLINE_MS / 1000}-second time limit`
+                : `the ${MAX_SCAN_FILES.toLocaleString('en-US')}-file limit`
+        return (
+            `The local scan stopped early (${limit}), so no part is reported missing from the code. ` +
+            'Parts it found are reported as usual. To scan everything, pass scope_path for one part of the repo, ' +
+            'or list folders to leave out in .skeletiq/import-ignore.'
+        )
+    }
+    if (result.scan_withheld === 'unread_files') {
+        const count = READ_ERROR_REASONS.reduce((sum, reason) => sum + (sheet.skipped_counts[reason] ?? 0), 0)
+        return (
+            `The local scan could not read ${count} ${count === 1 ? 'file' : 'files'}, so no part is reported missing from the code. ` +
+            'Parts it found are reported as usual. Fix those files and run check_drift again to check for missing parts.'
+        )
+    }
+    return null
 }

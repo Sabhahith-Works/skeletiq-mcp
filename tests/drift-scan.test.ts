@@ -1,0 +1,291 @@
+/**
+ * check_drift with the local scan: what it sends, what it leaves out, and what it says.
+ */
+
+import { cp, mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { FactSheet } from '../src/scan/types.js'
+import { PROJECT_ID, baseRoutes, designRoutes, driftRoute, fakeApi, startHarness, type FakeApi, type Harness, type ToolCallResult } from './harness.js'
+
+let override: ((sheet: FactSheet) => FactSheet) | null = null
+
+vi.mock('../src/scan/scan.js', async (importOriginal) => {
+    const original = await importOriginal<typeof import('../src/scan/scan.js')>()
+    return {
+        ...original,
+        scanRepo: async (...args: Parameters<typeof original.scanRepo>) => {
+            const sheet = await original.scanRepo(...args)
+            return override ? override(sheet) : sheet
+        },
+    }
+})
+
+const { scanRepo } = await import('../src/scan/scan.js')
+
+const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'scan-repo')
+
+let harness: Harness | undefined
+let api: FakeApi
+let root: string
+let sheet: FactSheet
+
+beforeEach(async () => {
+    override = null
+    root = await mkdtemp(path.join(tmpdir(), 'skq-drift-'))
+    await cp(FIXTURE, root, { recursive: true })
+    sheet = await scanRepo(root)
+})
+
+afterEach(async () => {
+    await harness?.close()
+    harness = undefined
+    await rm(root, { recursive: true, force: true })
+})
+
+type Part = { id: string; name: string; type: string; lifecycle?: string; scan_keys?: string[] }
+
+async function start(parts: Part[], drift: Record<string, unknown> = {}, extra: ReturnType<typeof designRoutes> = []) {
+    api = fakeApi(baseRoutes([driftRoute(drift), ...extra, ...designRoutes({ title: 'T', components: parts, connections: [] })]))
+    harness = await startHarness(api.fetch)
+}
+
+function sent(): Record<string, unknown> {
+    const call = api.calls.find((entry) => entry.url.includes('drift-check'))
+    return call?.body as Record<string, unknown>
+}
+
+function text(result: ToolCallResult): string {
+    return result.content.map((block) => block.text ?? '').join('\n')
+}
+
+const ownKey = (name: string) => `${sheet.repo.key}#${sheet.units.find((unit) => unit.name === name)!.key}`
+
+describe('check_drift scan', () => {
+    it('lists a matched new part in scan_found', async () => {
+        await start([{ id: 'c-web', name: 'web', type: 'service' }])
+        await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [] })
+
+        expect(sent().scan_found).toEqual(['c-web'])
+        expect(sent().scan_missing).toEqual([])
+    })
+
+    it('matches by scan key before name', async () => {
+        await start([{ id: 'c-front', name: 'Storefront', type: 'service', scan_keys: [ownKey('web')] }])
+        await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [] })
+
+        expect(sent().scan_found).toEqual(['c-front'])
+    })
+
+    it('sends an unmatched declared unit as an extra marked scan, after the agent extras', async () => {
+        await start([{ id: 'c-web', name: 'web', type: 'service' }])
+        await harness!.call('check_drift', {
+            project_id: PROJECT_ID,
+            repo_root: root,
+            components: [],
+            extra_components: [{ name: 'Agent Found Thing' }],
+        })
+
+        const extras = sent().extra_components as { name: string; found_by?: string }[]
+        expect(extras[0]).toEqual({ name: 'Agent Found Thing' })
+        const fromScan = extras.slice(1)
+        expect(fromScan.map((extra) => extra.name).sort()).toEqual(['api', 'db'])
+        expect(fromScan.every((extra) => extra.found_by === 'scan')).toBe(true)
+    })
+
+    it('does not report an existing part from another repo as missing', async () => {
+        await start([
+            { id: 'c-ghost', name: 'Ghost', type: 'service', lifecycle: 'existing', scan_keys: ['other/repo#service:ghost'] },
+            { id: 'c-gone', name: 'Gone', type: 'service', lifecycle: 'existing', scan_keys: [`${sheet.repo.key}#service:gone`] },
+        ])
+        await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [] })
+
+        expect(sent().scan_missing).toEqual(['c-gone'])
+    })
+
+    it('test_shared_part_is_not_missing', async () => {
+        await start([
+            {
+                id: 'c-shared',
+                name: 'Shared',
+                type: 'service',
+                lifecycle: 'existing',
+                scan_keys: [`${sheet.repo.key}#service:shared`, 'other/repo#service:shared'],
+            },
+        ])
+        await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [] })
+
+        expect(sent().scan_missing).toEqual([])
+    })
+
+    it('sends no scan field with scan false', async () => {
+        await start([{ id: 'c-web', name: 'web', type: 'service' }])
+        const result = await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [], scan: false })
+
+        const body = sent()
+        expect(Object.keys(body).filter((key) => key.startsWith('scan'))).toEqual([])
+        expect(body.extra_components).toBeNull()
+        expect(text(result)).not.toMatch(/local scan|Found by the scan|No longer found/)
+    })
+
+    it('keeps the report and says the scan was skipped when the design cannot be read', async () => {
+        await start([{ id: 'c-web', name: 'web', type: 'service' }], {}, [
+            { match: `GET /api/v1/architectures/22222222-2222-2222-2222-222222222222`, status: 404, body: { detail: 'gone' } },
+        ])
+        const result = await harness!.call('check_drift', {
+            project_id: PROJECT_ID,
+            repo_root: root,
+            components: [],
+            extra_components: [{ name: 'Mine' }],
+        })
+
+        expect(result.isError).toBeFalsy()
+        expect(text(result)).toMatch(/The local scan was skipped/)
+        const body = sent()
+        expect(Object.keys(body).filter((key) => key.startsWith('scan'))).toEqual([])
+        expect(body.extra_components).toEqual([{ name: 'Mine' }])
+    })
+
+    it('test_old_server_ignores_scan_fields', async () => {
+        await start([{ id: 'c-web', name: 'web', type: 'service' }])
+        const result = await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [] })
+
+        expect(sent().scan_found).toEqual(['c-web'])
+        expect(text(result)).not.toMatch(/local scan|Found by the scan|No longer found/)
+    })
+
+    it('renders the scan block the server returns', async () => {
+        await start([{ id: 'c-web', name: 'web', type: 'service' }], {
+            scan: { found_new: [{ id: 'c-web', name: 'web', type: 'service' }], not_found_existing: [{ id: 'c-old', name: 'Old', type: 'service' }] },
+        })
+        const result = await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [] })
+
+        expect(text(result)).toMatch(/Found by the scan/)
+        expect(text(result)).toMatch(/No longer found in code \(1\): Old \(c-old\)/)
+    })
+
+    it('test_cut_scan_reports_nothing_missing', async () => {
+        override = (s) => ({ ...s, truncated: true })
+        await start(
+            [
+                { id: 'c-gone', name: 'Gone', type: 'service', lifecycle: 'existing', scan_keys: [`${sheet.repo.key}#service:gone`] },
+            ],
+            { scan: { withheld: 'cut_short' } },
+        )
+        const result = await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [] })
+
+        const body = sent()
+        expect('scan_missing' in body).toBe(false)
+        expect(body.scan_withheld).toBe('cut_short')
+        expect((body.extra_components as unknown[]).length).toBe(3)
+        expect(text(result)).toMatch(/The local scan stopped early \(the 20,000-file limit\), so no part is reported missing/)
+    })
+
+    it('test_unread_file_reports_nothing_missing', async () => {
+        override = (s) => ({ ...s, skipped_counts: { ...s.skipped_counts, unparseable: 1 } })
+        await start(
+            [{ id: 'c-gone', name: 'Gone', type: 'service', lifecycle: 'existing', scan_keys: [`${sheet.repo.key}#service:gone`] }],
+            { scan: { withheld: 'unread_files' } },
+        )
+        const result = await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [] })
+
+        const body = sent()
+        expect('scan_missing' in body).toBe(false)
+        expect(body.scan_withheld).toBe('unread_files')
+        expect(text(result)).toMatch(/could not read 1 file, so no part is reported missing/)
+    })
+
+    it('test_secret_in_scan_extra_drops_scan_fields', async () => {
+        override = (s) => ({
+            ...s,
+            units: [
+                ...s.units,
+                {
+                    key: 'service:leaky',
+                    canonical_key: 'service:leaky',
+                    identity: 'strong',
+                    kind: 'service',
+                    name: 'AKIAABCDEFGHIJKLMNOP',
+                    technology: null,
+                    state: 'declared',
+                    source: 'test',
+                    evidence: [{ path: 'deploy/leaky.yaml', start_line: 1, end_line: 2 }],
+                },
+            ],
+        })
+        await start([{ id: 'c-web', name: 'web', type: 'service' }])
+        const result = await harness!.call('check_drift', {
+            project_id: PROJECT_ID,
+            repo_root: root,
+            components: [],
+            extra_components: [{ name: 'Mine' }],
+        })
+
+        const body = sent()
+        expect(Object.keys(body).filter((key) => key.startsWith('scan'))).toEqual([])
+        expect(body.extra_components).toEqual([{ name: 'Mine' }])
+        expect(text(result)).toMatch(/extra_components\[\d+\]\.name/)
+        expect(text(result)).toMatch(/deploy\/leaky\.yaml/)
+        expect(text(result)).not.toMatch(/AKIAABCDEFGHIJKLMNOP/)
+    })
+
+    it('keeps the agent extras within the cap and says how many scan items were left out', async () => {
+        await start([])
+        const mine = Array.from({ length: 199 }, (_, index) => ({ name: `Mine ${index}` }))
+        const result = await harness!.call('check_drift', {
+            project_id: PROJECT_ID,
+            repo_root: root,
+            components: [],
+            extra_components: mine,
+        })
+
+        const extras = sent().extra_components as { name: string }[]
+        expect(extras.length).toBe(200)
+        expect(extras.slice(0, 199)).toEqual(mine)
+        expect(text(result)).toContain('2 item(s) the scan found were left out of the report')
+    })
+
+    it('clips a long unit name, technology and protocol to what the API accepts', async () => {
+        override = (s) => ({
+            ...s,
+            units: s.units.map((unit) =>
+                unit.name === 'db' ? { ...unit, name: 'n'.repeat(300), technology: 't'.repeat(300) } : unit,
+            ),
+            connections: s.connections.map((connection) => ({ ...connection, protocol: 'p'.repeat(100) })),
+        })
+        await start([])
+        const result = await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [] })
+
+        expect(result.isError).toBeFalsy()
+        const body = sent()
+        const extras = body.extra_components as { name: string; technology?: string }[]
+        const long = extras.find((extra) => extra.name.startsWith('nnn'))!
+        expect(long.name.length).toBe(255)
+        expect(long.technology?.length).toBe(255)
+        const edges = body.extra_connections as { protocol?: string }[]
+        expect(edges.length).toBeGreaterThan(0)
+        expect(edges.every((edge) => edge.protocol === undefined || edge.protocol.length === 64)).toBe(true)
+    })
+
+    it('sends the design component name for an endpoint matched by scan key', async () => {
+        api = fakeApi(
+            baseRoutes([
+                driftRoute({}),
+                ...designRoutes({
+                    title: 'T',
+                    components: [{ id: 'c-gate', name: 'Gateway', type: 'service', scan_keys: [ownKey('api')] }],
+                    connections: [],
+                }),
+            ]),
+        )
+        harness = await startHarness(api.fetch)
+        await harness.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [] })
+
+        const edges = sent().extra_connections as { source: string; target: string }[]
+        expect(edges).toEqual([expect.objectContaining({ source: 'Gateway', target: 'db' })])
+    })
+})
