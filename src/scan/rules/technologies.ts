@@ -192,7 +192,7 @@ for (const rule of IMAGE_RULES) {
     }
 }
 
-const ECOSYSTEMS: Ecosystem[] = ['npm', 'pypi', 'go', 'maven']
+export const ECOSYSTEMS: readonly Ecosystem[] = ['npm', 'pypi', 'go', 'maven']
 
 const DEPENDENCY_INDEX: Record<Ecosystem, Map<string, Classification>> = {
     npm: new Map(),

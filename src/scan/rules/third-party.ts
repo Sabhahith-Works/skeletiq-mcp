@@ -8,7 +8,7 @@
  */
 
 import type { Ecosystem } from './technologies.js'
-import { normalizeDependencyName } from './technologies.js'
+import { ECOSYSTEMS, normalizeDependencyName } from './technologies.js'
 
 export interface ThirdPartyService {
     name: string
@@ -64,8 +64,6 @@ export const THIRD_PARTY_SERVICES: ThirdPartyService[] = [
     { name: 'LaunchDarkly', envPrefixes: ['LAUNCHDARKLY'], dependencies: { npm: ['launchdarkly-node-server-sdk', '@launchdarkly/node-server-sdk'], pypi: ['launchdarkly-server-sdk'], go: ['github.com/launchdarkly/go-server-sdk', 'github.com/launchdarkly/go-server-sdk/v6', 'github.com/launchdarkly/go-server-sdk/v7'], maven: ['launchdarkly-java-server-sdk'] } },
     { name: 'Pinecone', envPrefixes: ['PINECONE'], dependencies: { npm: ['@pinecone-database/pinecone'], pypi: ['pinecone', 'pinecone-client'], go: ['github.com/pinecone-io/go-pinecone'], maven: ['pinecone-client'] } },
 ]
-
-const ECOSYSTEMS: Ecosystem[] = ['npm', 'pypi', 'go', 'maven']
 
 const PREFIX_INDEX: { prefix: string; service: ThirdPartyService }[] = THIRD_PARTY_SERVICES.flatMap((service) =>
     service.envPrefixes.map((prefix) => ({ prefix, service })),

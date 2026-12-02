@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { describeHits, findSecrets } from '../src/scan/secrets.js'
+import { MIN_ENTROPY_RUN, describeHits, findSecrets } from '../src/scan/secrets.js'
 
 const comp = (description: string, file = 'src/app.ts') => ({
     components: [{ name: 'api', description, evidence: [{ path: file, outcome: 'found', start_line: 1, end_line: 2 }] }],
@@ -111,6 +111,12 @@ describe('findSecrets', () => {
         expect(findSecrets(null)).toEqual([])
         expect(findSecrets(undefined)).toEqual([])
         expect(findSecrets(42)).toEqual([])
+    })
+
+    it('the entropy rule measures runs of MIN_ENTROPY_RUN characters', () => {
+        const rules = (run: string) => findSecrets(comp(`uses ${run} here`)).map((h) => h.rule)
+        expect(rules(B64.slice(0, MIN_ENTROPY_RUN - 1))).not.toContain('high-entropy-string')
+        expect(rules(B64.slice(0, MIN_ENTROPY_RUN))).toContain('high-entropy-string')
     })
 
     it('lists 20 hits and says how many more', () => {

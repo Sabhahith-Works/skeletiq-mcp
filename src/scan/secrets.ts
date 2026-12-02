@@ -45,7 +45,7 @@ export const ENTROPY_RULE_NAME = 'high-entropy-string'
 const MAX_LISTED_HITS = 20
 const MAX_DEPTH = 32
 
-const RUN = /[A-Za-z0-9+/_-]{32,}/g
+const RUN = new RegExp(`[A-Za-z0-9+/_-]{${MIN_ENTROPY_RUN},}`, 'g')
 const HEX_ONLY = /^[0-9a-fA-F]+$/
 const COMMIT_ID = /^[0-9a-f]{40}$/
 const PATH_SEGMENT = /^[A-Za-z][A-Za-z0-9_-]*$/
