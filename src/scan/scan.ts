@@ -16,6 +16,7 @@ import { composeServices, readCompose } from './readers/compose.js'
 import { readDockerfiles } from './readers/dockerfile.js'
 import { readEnvNames } from './readers/env.js'
 import { readKubernetes } from './readers/kubernetes.js'
+import { readTerraform } from './readers/terraform.js'
 import { readManifests } from './readers/manifests.js'
 import { readOpenApi } from './readers/openapi.js'
 import {
@@ -72,6 +73,7 @@ export const READERS: NamedReader[] = [
     { name: 'env', run: readEnvNames, owns: isEnvTemplate },
     { name: 'spring', run: readSpringConfig, owns: isSpringConfig },
     { name: 'openapi', run: readOpenApi, owns: (rel) => /\.(json|ya?ml)$/i.test(rel) },
+    { name: 'terraform', run: readTerraform, owns: (rel) => /\.tf$/i.test(rel) },
 ]
 
 const IMAGE_TECHNOLOGIES = new Set(IMAGE_RULES.map((rule) => rule.technology))
@@ -333,7 +335,7 @@ export async function scanWith(root: string, options: ScanOptions, readers: Name
     )
     const directories = new Map(mergedUnits.map((unit) => [unit.key, directoriesOf(unit)]))
     const units = (await citeByName(root, markUndeployed(mergedUnits)))
-        .map((unit) => ({ ...unit, ...canonicalKey(unit) }))
+        .map((unit) => (unit.source === 'terraform' ? unit : { ...unit, ...canonicalKey(unit) }))
         .sort((a, b) => compare(a.key, b.key))
     const mapped = (key: string) => remap.get(key) ?? key
     // A `name:<host>` target is the unit with that name (the lowest key); a connection whose ends

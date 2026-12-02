@@ -30,6 +30,9 @@ export const SECRET_FILE_PATTERNS: readonly string[] = [
     'client_secret*.json',
     '.npmrc',
     '.netrc',
+    '*.tfvars',
+    '*.tfvars.json',
+    '*.tfstate*',
 ]
 
 export const ENV_TEMPLATE_SUFFIXES: readonly string[] = ['.example', '.sample', '.template']

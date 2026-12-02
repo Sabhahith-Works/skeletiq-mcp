@@ -219,6 +219,17 @@ describe('scanRepo', () => {
         expect(text).toContain('not a git checkout')
     })
 
+    it('reads Terraform resources into units', async () => {
+        const root = await tempRepo({ 'infra/main.tf': 'resource "aws_s3_bucket" "assets" {\n  bucket = "acme-assets"\n}\n' })
+        const sheet = await scanRepo(root)
+        expect(sheet.units.find((u) => u.key === 'terraform:infra/aws_s3_bucket.assets')).toMatchObject({
+            canonical_key: 'bucket:acmeassets',
+            identity: 'strong',
+            kind: 'storage',
+            source: 'terraform',
+        })
+    })
+
     it('lists a reader that throws under reader_failed and goes on', async () => {
         const readers = READERS.map((r) =>
             r.name === 'compose'

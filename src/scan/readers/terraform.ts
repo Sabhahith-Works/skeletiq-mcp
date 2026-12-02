@@ -1,0 +1,239 @@
+/**
+ * Reads Terraform files: one unit per `resource` block of a known type. Only literal string
+ * attributes are read; variables, locals and modules are not resolved, and no `terraform`
+ * process, state file or `.tfvars` file is used. A `name` or `bucket` that is a plain literal
+ * gives a strong canonical key; one that is interpolated or computed gives a weak identity.
+ */
+
+import path from 'node:path'
+
+import { canonicalKey } from '../keys.js'
+import type { ScanUnit, UnitKind } from '../types.js'
+import { emptyResult, errorCode } from './reader.js'
+import type { Reader } from './reader.js'
+
+const SOURCE = 'terraform'
+
+interface ResourceRule {
+    kind: UnitKind
+    technology: string
+    /** The prefix of the canonical key a literal name gives. */
+    label: 'topic' | 'queue' | 'bucket' | 'service'
+}
+
+const RESOURCES: Record<string, ResourceRule> = {
+    aws_db_instance: { kind: 'database', technology: 'Amazon RDS', label: 'service' },
+    aws_rds_cluster: { kind: 'database', technology: 'Amazon Aurora', label: 'service' },
+    aws_dynamodb_table: { kind: 'database', technology: 'Amazon DynamoDB', label: 'service' },
+    aws_sqs_queue: { kind: 'queue', technology: 'Amazon SQS', label: 'queue' },
+    aws_sns_topic: { kind: 'queue', technology: 'Amazon SNS', label: 'topic' },
+    aws_s3_bucket: { kind: 'storage', technology: 'Amazon S3', label: 'bucket' },
+    aws_elasticache_cluster: { kind: 'cache', technology: 'Amazon ElastiCache', label: 'service' },
+    aws_lambda_function: { kind: 'service', technology: 'AWS Lambda', label: 'service' },
+    aws_ecs_service: { kind: 'service', technology: 'Amazon ECS', label: 'service' },
+    google_sql_database_instance: { kind: 'database', technology: 'Cloud SQL', label: 'service' },
+    google_pubsub_topic: { kind: 'queue', technology: 'Google Pub/Sub', label: 'topic' },
+    google_storage_bucket: { kind: 'storage', technology: 'Google Cloud Storage', label: 'bucket' },
+    google_cloud_run_service: { kind: 'service', technology: 'Google Cloud Run', label: 'service' },
+    azurerm_postgresql_flexible_server: { kind: 'database', technology: 'PostgreSQL', label: 'service' },
+    azurerm_storage_account: { kind: 'storage', technology: 'Azure Storage', label: 'bucket' },
+    azurerm_servicebus_queue: { kind: 'queue', technology: 'Azure Service Bus', label: 'queue' },
+}
+
+class UnbalancedError extends Error {
+    line: number
+    constructor(line: number) {
+        super('unbalanced braces')
+        this.line = line
+    }
+}
+
+interface LineInfo {
+    /** Brace depth at the start of the line; -1 inside a heredoc body or a heredoc's closing line. */
+    depth: number
+    text: string
+}
+
+interface Block {
+    type: string
+    label: string
+    start: number
+    end: number
+    attrs: Map<string, { value: string; line: number }>
+    headerInterpolated: boolean
+}
+
+/** Each line with the brace depth it starts at, tracking strings, interpolations, comments and heredocs. */
+function scanLines(source: string): { lines: LineInfo[]; depth: number } {
+    const rawLines = source.split(/\r?\n/)
+    const lines: LineInfo[] = []
+    // 'block' is a `{` of the language; 'interp' is a `${` or `%{` inside a string.
+    const stack: ('block' | 'interp')[] = []
+    let inString = false
+    let inComment = false
+    let heredoc: string | null = null
+
+    for (let n = 0; n < rawLines.length; n++) {
+        const line = rawLines[n] ?? ''
+        if (heredoc !== null) {
+            lines.push({ depth: -1, text: line })
+            if (line.trim() === heredoc) heredoc = null
+            continue
+        }
+        lines.push({ depth: inComment ? -1 : stack.length, text: line })
+        inString = false
+        let i = 0
+        while (i < line.length) {
+            const ch = line[i] ?? ''
+            const next = line[i + 1] ?? ''
+            if (inComment) {
+                if (ch === '*' && next === '/') {
+                    inComment = false
+                    i += 2
+                } else i++
+                continue
+            }
+            if (inString) {
+                if (ch === '\\') i += 2
+                else if (ch === '"') {
+                    inString = false
+                    i++
+                } else if ((ch === '$' || ch === '%') && next === ch && line[i + 2] === '{') {
+                    i += 3
+                } else if ((ch === '$' || ch === '%') && next === '{') {
+                    stack.push('interp')
+                    inString = false
+                    i += 2
+                } else i++
+                continue
+            }
+            if (ch === '#' || (ch === '/' && next === '/')) break
+            if (ch === '/' && next === '*') {
+                inComment = true
+                i += 2
+            } else if (ch === '"') {
+                inString = true
+                i++
+            } else if (ch === '{') {
+                stack.push('block')
+                i++
+            } else if (ch === '}') {
+                const top = stack.pop()
+                if (top === undefined) throw new UnbalancedError(n + 1)
+                if (top === 'interp') inString = true
+                i++
+            } else if (ch === '<' && next === '<') {
+                const match = /^<<-?\s*([A-Za-z_][\w-]*)\s*$/.exec(line.slice(i))
+                if (match) {
+                    heredoc = match[1] ?? null
+                    break
+                }
+                i += 2
+            } else i++
+        }
+    }
+    if (stack.length > 0 || inComment || heredoc !== null) throw new UnbalancedError(rawLines.length)
+    return { lines, depth: stack.length }
+}
+
+const HEADER = /^\s*resource\s+"([^"]*)"\s+"([^"]*)"\s*\{/
+
+/** The `resource` blocks of a file with their line range and their `name` and `bucket` attribute text. */
+function resourceBlocks(source: string): Block[] {
+    const { lines } = scanLines(source)
+    const blocks: Block[] = []
+    let current: Block | null = null
+    for (let n = 0; n < lines.length; n++) {
+        const info = lines[n]
+        if (info === undefined) continue
+        if (current === null) {
+            if (info.depth !== 0) continue
+            const match = HEADER.exec(info.text)
+            if (match) {
+                const type = match[1] ?? ''
+                const label = match[2] ?? ''
+                current = {
+                    type,
+                    label,
+                    start: n + 1,
+                    end: n + 1,
+                    attrs: new Map(),
+                    headerInterpolated: /[$%]\{/.test(type + label),
+                }
+                // A single-line block: the attribute sits between the header's `{` and the closing `}`.
+                const rest = info.text.slice(match[0].length)
+                const inline = /^\s*(name|bucket)\s*=\s*(.*?)\s*\}\s*$/.exec(rest)
+                if (inline) current.attrs.set(inline[1] ?? '', { value: inline[2] ?? '', line: n + 1 })
+            }
+        } else if (info.depth === 1) {
+            const attr = /^\s*(name|bucket)\s*=\s*(.*?)\s*$/.exec(info.text)
+            if (attr && !current.attrs.has(attr[1] ?? '')) current.attrs.set(attr[1] ?? '', { value: attr[2] ?? '', line: n + 1 })
+        }
+        if (current !== null) {
+            const nextDepth = lines[n + 1]?.depth
+            const closes = nextDepth === undefined ? true : nextDepth === 0
+            if (closes) {
+                current.end = n + 1
+                blocks.push(current)
+                current = null
+            }
+        }
+    }
+    return blocks
+}
+
+/** The value of a plain double-quoted literal with no template expression or escape; null otherwise. */
+function literal(value: string | undefined): string | null {
+    if (value === undefined) return null
+    const withoutComment = value.replace(/\s+(#|\/\/).*$/, '')
+    const match = /^"([^"\\$%]*)"$/.exec(withoutComment)
+    const text = match?.[1]?.trim() ?? ''
+    return text === '' ? null : text
+}
+
+export const readTerraform: Reader = async (files, read) => {
+    const result = emptyResult()
+    for (const file of files) {
+        if (!/\.tf$/i.test(file.path)) continue
+        try {
+            const text = await read(file.path)
+            if (text === null) {
+                result.skipped.push({ path: file.path, reason: 'unreadable' })
+                continue
+            }
+            const units: ScanUnit[] = []
+            let uncomputable = false
+            const dir = path.posix.dirname(file.path)
+            for (const block of resourceBlocks(text)) {
+                const rule = RESOURCES[block.type]
+                if (rule === undefined) continue
+                if (block.headerInterpolated) {
+                    uncomputable = true
+                    continue
+                }
+                const attr = block.attrs.get('name') ?? block.attrs.get('bucket')
+                const value = literal(attr?.value)
+                const key = `terraform:${dir === '.' ? '' : `${dir}/`}${block.type}.${block.label}`
+                // The citation runs from the header to the attribute that holds the name.
+                const end = value === null ? block.start : (attr?.line ?? block.start)
+                const evidence = [{ path: file.path, start_line: block.start, end_line: end }]
+                const base = { key, kind: rule.kind, technology: rule.technology, state: 'declared' as const, source: SOURCE, evidence }
+                if (value === null) {
+                    units.push({ ...base, canonical_key: key, identity: 'weak', name: block.label })
+                } else {
+                    const resource = rule.label === 'service' ? undefined : { [rule.label]: value }
+                    units.push({ ...base, name: value, ...canonicalKey({ key, kind: rule.kind, name: value, resource }) })
+                }
+            }
+            if (uncomputable) result.skipped.push({ path: file.path, reason: 'unrendered' })
+            result.units.push(...units)
+        } catch (error) {
+            if (error instanceof UnbalancedError) {
+                result.skipped.push({ path: file.path, reason: 'unparseable', line: error.line })
+            } else {
+                result.skipped.push({ path: file.path, reason: 'reader_failed', code: errorCode(error) })
+            }
+        }
+    }
+    return result
+}

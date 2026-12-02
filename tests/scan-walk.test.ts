@@ -62,6 +62,20 @@ describe('walkRepo', () => {
         expect(whole.truncated).toBe(false)
     })
 
+    it('never opens a .tfvars or Terraform state file', async () => {
+        await put('prod.tfvars', 'password = "x"')
+        await put('prod.auto.tfvars.json', '{"password":"x"}')
+        await put('terraform.tfstate', '{}')
+        await put('terraform.tfstate.backup', '{}')
+        await put('main.tf', 'x')
+        const result = await walkRepo(root)
+        expect(result.files.map((f) => f.path)).toEqual(['main.tf'])
+        expect(result.skipped.filter((s) => s.reason === 'secret_file')).toHaveLength(4)
+        expect(await readRepoFile(root, 'prod.tfvars')).toBeNull()
+        expect(await readRepoFile(root, 'prod.auto.tfvars.json')).toBeNull()
+        expect(await readRepoFile(root, 'terraform.tfstate')).toBeNull()
+    })
+
     it('test_never_opens_secret_files_or_symlinks', async () => {
         await put('.env', 'SECRET=1')
         await put('server.pem', 'key')
