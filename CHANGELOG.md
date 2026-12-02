@@ -9,6 +9,13 @@ new version.
 
 ## [Unreleased]
 
+### Added
+
+- `scan_repo` reads a repository on your machine and returns what it found, and `propose_import` sends that scan to SkeletIQ as a proposal a person reviews and accepts.
+- The `skeletiq-import` skill, shipped in the package, walks an agent through a scan and a proposal.
+- `check_drift` runs the local scan by default and sends what it found with the report, including `covers` for designs imported from several repos (`scan: false` turns it off).
+- Readers for Terraform and Spring, alongside the Compose, Kubernetes, Dockerfile, manifest, OpenAPI and environment-template readers.
+
 ### Changed
 
 - `SECURITY.md` and the README now state which files `scan_repo` and `propose_import` read, the one file written (`.skeletiq/scan.lock.json`, only after a send), what a proposal carries and never carries, and the secret check before a send.
