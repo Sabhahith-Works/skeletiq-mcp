@@ -17,7 +17,7 @@ vi.mock('../src/scan/scan.js', () => ({ scanRepo: async () => held.sheet }))
 import { SkeletiqClient } from '../src/http/client.js'
 import { DesignResolver } from '../src/lib/resolve.js'
 import { LOCKFILE_PATH, readLockfile, writeLockfile } from '../src/scan/lockfile.js'
-import { buildProposal } from '../src/scan/proposal.js'
+import { buildProposal, capProblems } from '../src/scan/proposal.js'
 import { CUT_SHORT_LINE, runProposeImport, type ProposeInput } from '../src/scan/run.js'
 import type { FactSheet, ScanSignal, ScanUnit } from '../src/scan/types.js'
 import { PROJECT_ID, TEST_CONFIG, fakeApi, type Route } from './harness.js'
@@ -267,6 +267,40 @@ describe('the proposal', () => {
         const coverage = built.request.coverage!
         expect(coverage.signals_closed).toBe(1)
         expect(coverage.signals_closed! + coverage.dismissed! + built.request.open_questions!.length).toBe(coverage.signals_total)
+    })
+
+    const manyUnits = (count: number) => Array.from({ length: count }, (_, i) => unit(`u${i}`))
+    const allPairs = (count: number) => {
+        const edges: ReturnType<typeof declaredEdge>[] = []
+        for (let i = 0; i < count; i++) for (let j = 0; j < count; j++) if (i !== j) edges.push(declaredEdge(`u${i}`, `u${j}`))
+        return edges
+    }
+
+    it('declared connections past the limit are cut with a note', async () => {
+        const built = await buildProposal(root, sheet({ units: manyUnits(24), connections: allPairs(24), signals: [] }), { grouping: 'scan_only' })
+        expect(built.request.connections).toHaveLength(500)
+        expect(built.request.unit_connections).toHaveLength(552)
+        expect(built.problems.some((line) => line.includes('52') && line.includes('500'))).toBe(true)
+    })
+
+    it('a resolution past the limit stays an open question', async () => {
+        const fact = sheet({
+            units: [...manyUnits(24), unit('z')],
+            connections: allPairs(24).slice(0, 500),
+            signals: [signal('u0', 'Z_HOST')],
+        })
+        const key = fact.signals[0]!.key
+        const built = await buildProposal(root, fact, {
+            grouping: 'agent',
+            components: [],
+            resolutions: [{ signal_key: key, kind: 'connection', target_unit_key: 'compose:z', target_refs: [{ path: 'docker-compose.yml', start_line: 1, end_line: 2 }] }],
+        })
+        expect(built.request.connections).toHaveLength(500)
+        expect(built.request.connections!.some((c) => c.signal_key === key)).toBe(false)
+        expect(built.request.open_questions!.some((q) => JSON.stringify(q).includes(key))).toBe(true)
+        expect(built.lock.resolutions[key]).toEqual({ kind: 'open_question' })
+        expect(built.problems.some((line) => line.includes('1 resolved connections'))).toBe(true)
+        expect(capProblems(built.request)).toEqual([])
     })
 
     it('scan-only leaves every signal an open question', async () => {

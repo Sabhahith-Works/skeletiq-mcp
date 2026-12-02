@@ -330,6 +330,7 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
         problems.push(`${declaredOverCap} declared connections were not sent as connections (the limit is ${MAX_IMPORT_CONNECTIONS}); they stay in the scan.`)
     }
 
+    let resolvedOverCap = 0
     if (input.grouping === 'agent') {
         for (const resolution of input.resolutions ?? []) {
             const signal = signals.get(resolution.signal_key)
@@ -371,12 +372,16 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
                 problems.push(`Signal ${signal.key}: a connection needs source and target units that are in the scan, so it stays an open question.`)
                 continue
             }
+            const declaredKey = declaredPairs.get(`${sourceId}>${targetId}`)
+            if (declaredKey === undefined && connections.length >= MAX_IMPORT_CONNECTIONS) {
+                resolvedOverCap += 1
+                continue
+            }
             const sourceRefs = resolution.source_refs ?? signal.evidence
             const targetRefs = resolution.target_refs ?? []
             const anchor = await checkAnchor(root, { sourceRefs, sourceName: source.name, targetRefs, targetName: target.name })
             settled.add(signal.key)
             closed += 1
-            const declaredKey = declaredPairs.get(`${sourceId}>${targetId}`)
             if (declaredKey !== undefined) {
                 resolutions[signal.key] = { kind: 'connection', connection_key: declaredKey }
                 continue
@@ -409,6 +414,10 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
             )
             if (cited.length > 0) entries[connectionKey] = cited
         }
+    }
+
+    if (resolvedOverCap > 0) {
+        problems.push(`${resolvedOverCap} resolved connections were not sent (the limit is ${MAX_IMPORT_CONNECTIONS}); their signals stay open questions.`)
     }
 
     for (const signal of sheet.signals) {
