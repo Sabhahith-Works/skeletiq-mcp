@@ -109,6 +109,8 @@ To keep files or directories out of a scan, list them in `.skeletiq/import-ignor
 
 After a send, `.skeletiq/scan.lock.json` is written in your repo. It records a hash of each cited line range and how each connection was settled, so a later scan can tell which citations have changed. It is never sent. What is read, written and sent is set out in [SECURITY.md](./SECURITY.md).
 
+Agents that support skills can follow this procedure from a skill. Copy the `skills/skeletiq-import` folder from this package into your agent's skills folder (for example `.claude/skills/` in a repo). Agents without skills get the short form in the server's instructions.
+
 ## How a session goes
 
 1. `list_projects` → resolve the project a person named.

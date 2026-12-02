@@ -44,7 +44,7 @@ describe('publish metadata', () => {
 
     it('keeps server.json out of the published tarball', () => {
         // It is registry metadata, not something a consumer installs.
-        expect(pkg.files).toEqual(['dist', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md'])
+        expect(pkg.files).toEqual(['dist', 'skills', 'LICENSE', 'THIRD-PARTY-NOTICES.md', 'README.md'])
     })
 
     it('declares both environment variables the server actually reads', () => {

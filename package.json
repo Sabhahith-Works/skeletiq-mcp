@@ -26,6 +26,7 @@
   },
   "files": [
     "dist",
+    "skills",
     "LICENSE",
     "THIRD-PARTY-NOTICES.md",
     "README.md"

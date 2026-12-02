@@ -1,0 +1,56 @@
+/**
+ * The shipped import skill, checked against the server it describes.
+ *
+ * The skill is a document, so nothing else ties the tool names it uses to the tools the server
+ * registers. These read the file and the live tool list.
+ */
+
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { baseRoutes, fakeApi, startHarness, type Harness } from './harness.js'
+
+const skill = readFileSync(
+    fileURLToPath(new URL('../skills/skeletiq-import/SKILL.md', import.meta.url)),
+    'utf8',
+)
+
+let harness: Harness | undefined
+afterEach(async () => {
+    await harness?.close()
+    harness = undefined
+})
+
+function frontmatter(text: string): Record<string, string> {
+    const match = /^---\n([\s\S]*?)\n---\n/.exec(text)
+    if (!match) throw new Error('no frontmatter')
+    const fields: Record<string, string> = {}
+    for (const line of match[1]!.split('\n')) {
+        const at = line.indexOf(':')
+        fields[line.slice(0, at).trim()] = line.slice(at + 1).trim()
+    }
+    return fields
+}
+
+describe('the import skill', () => {
+    it('has frontmatter that names it and says when to use it', () => {
+        const fields = frontmatter(skill)
+        expect(fields.name).toBe('skeletiq-import')
+        expect(fields.description!.length).toBeGreaterThan(20)
+    })
+
+    it('names only tools the server registers', async () => {
+        harness = await startHarness(fakeApi(baseRoutes()).fetch)
+        const registered = new Set((await harness.listTools()).map((tool) => tool.name))
+
+        const named = new Set<string>()
+        for (const [, token] of skill.matchAll(/`([a-z]+(?:_[a-z]+)+)(?:\(|`)/g)) named.add(token!)
+        const tools = [...named].filter((token) => !['confirm_digest', 'repo_root', 'scope_path', 'project_id', 'new_project', 'unit_keys', 'source_refs', 'target_refs', 'review_url', 'open_question'].includes(token))
+
+        expect(tools).toContain('scan_repo')
+        expect(tools).toContain('propose_import')
+        for (const name of tools) expect(registered.has(name), name).toBe(true)
+    })
+})
