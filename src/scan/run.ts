@@ -276,16 +276,19 @@ export async function runProposeImport(
         const grouping = input.grouping ?? (input.components !== undefined && input.components.length > 0 ? 'agent' : 'scan_only')
         const base = { grouping, components: input.components, resolutions: input.resolutions } as const
 
-        // Local checks come first: a refusal or a secret hit must not cost a request.
+        // Local checks come first: a refusal or a secret hit must not cost a request, and a secret must
+        // not appear in a dry run.
         const first = await buildProposal(root, sheet, base)
         const early = refusalFor(first.request)
         if (early !== null) return failure(early)
-        if (sending) {
-            const hits = findSecrets(first.request)
-            if (hits.length > 0) return failure(`${describeHits(hits)}\nRemove or rename what is listed, then dry-run again.`)
-            if (input.new_project === true && input.project_id === undefined) {
-                const titleHits = findSecrets({ title: input.title ?? sheet.repo.name })
-                if (titleHits.length > 0) return failure(`${describeHits(titleHits)}\nChange the project title, then dry-run again.`)
+        const hits = findSecrets(first.request)
+        if (hits.length > 0) {
+            return failure(`${describeHits(hits)}\nRemove or rename what is listed, then dry-run again. Nothing was shown or sent.`)
+        }
+        if (input.new_project === true && input.project_id === undefined) {
+            const titleHits = findSecrets({ title: input.title ?? sheet.repo.name })
+            if (titleHits.length > 0) {
+                return failure(`${describeHits(titleHits)}\nChange the project title, then dry-run again. Nothing was shown or sent.`)
             }
         }
 

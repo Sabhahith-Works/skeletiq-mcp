@@ -90,6 +90,22 @@ describe('propose_import', () => {
         expect(text(sent)).toContain(FILED.review_url)
     })
 
+    it('a dry run with a secret in a component name is refused before any section is printed', async () => {
+        const result = await harness!.call('propose_import', {
+            repo_root: root,
+            show: 'components',
+            components: [{ name: 'api password: hunter2xyz', type: 'service', unit_keys: ['compose:api'] }],
+        })
+
+        expect(result.isError).toBe(true)
+        expect(text(result)).toContain('components[0].name (rule yaml-credential')
+        expect(text(result)).toMatch(/Nothing was shown or sent\.$/)
+        expect(text(result)).not.toContain('## components')
+        expect(JSON.stringify(result)).not.toContain('hunter2xyz')
+        expect(result.structuredContent).toBeUndefined()
+        expect(api.calls).toEqual([])
+    })
+
     it('refuses a stale digest without a request', async () => {
         const result = await harness!.call('propose_import', { repo_root: root, confirm_digest: 'stale' })
 

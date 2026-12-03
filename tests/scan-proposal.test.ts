@@ -152,6 +152,7 @@ describe('refusals before anything is sent', () => {
         })
         expect(result.isError).toBe(true)
         expect(text(result)).toContain('look like a secret')
+        expect(text(result)).toMatch(/Nothing was shown or sent\.$/)
         expect(api.calls).toEqual([])
     })
 
@@ -556,11 +557,16 @@ describe('target from the lockfile', () => {
         expect(api.calls.filter((call) => call.method === 'GET')).toEqual([])
     })
 
-    it('stops a secret-looking title on a new project before any request', async () => {
+    it.each([
+        ['send', { confirm_digest: 'anything' }],
+        ['dry run', {}],
+    ])('stops a secret-looking title on a new project before any request: %s', async (_label, extra) => {
         const { run, api } = setup([POST_OK])
-        const result = await run({ new_project: true, title: 'key AKIAIOSFODNN7EXAMPLE', confirm_digest: 'anything' })
+        const result = await run({ new_project: true, title: 'key AKIAIOSFODNN7EXAMPLE', ...extra })
         expect(result.isError).toBe(true)
         expect(text(result)).toContain('look like a secret')
+        expect(text(result)).toMatch(/Nothing was shown or sent\.$/)
+        expect(text(result)).not.toContain('AKIAIOSFODNN7EXAMPLE')
         expect(api.calls).toEqual([])
     })
 })
