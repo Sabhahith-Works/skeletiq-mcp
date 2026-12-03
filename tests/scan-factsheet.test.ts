@@ -277,6 +277,122 @@ describe('scanRepo', () => {
     })
 })
 
+describe('the links of a repo with one service', () => {
+    const APP = '{\n  "name": "shop",\n  "dependencies": { "express": "4" }\n}\n'
+    const links = (sheet: FactSheet) => sheet.connections.map((c) => [c.source, c.target])
+
+    it('one service is linked to the providers its env template names', async () => {
+        const root = await tempRepo({
+            'package.json': APP,
+            '.env.example': 'PORT=3000\nSTRIPE_SECRET_KEY=\nRESEND_API_KEY=\nSTRIPE_WEBHOOK_SECRET=\n',
+        })
+        const sheet = await scanRepo(root)
+        const line = (n: number, token: string) => ({ path: '.env.example', start_line: n, end_line: n, match: { token, in: 'lines' } })
+        expect(sheet.connections).toEqual([
+            {
+                key: 'manifest:.->third-party:Resend',
+                source: 'manifest:.',
+                target: 'third-party:Resend',
+                protocol: 'https',
+                evidence: [line(3, 'RESEND_API_KEY')],
+            },
+            {
+                key: 'manifest:.->third-party:Stripe',
+                source: 'manifest:.',
+                target: 'third-party:Stripe',
+                protocol: 'https',
+                evidence: [line(2, 'STRIPE_SECRET_KEY'), line(4, 'STRIPE_WEBHOOK_SECRET')],
+            },
+        ])
+    })
+
+    it('two services get no link from an env template', async () => {
+        const root = await tempRepo({
+            'web/package.json': APP.replace('shop', 'web'),
+            'api/package.json': APP.replace('shop', 'api'),
+            '.env.example': 'STRIPE_SECRET_KEY=\n',
+            'api/.env.example': 'RESEND_API_KEY=\n',
+        })
+        const sheet = await scanRepo(root)
+        expect(sheet.units.map((u) => u.key)).toEqual(['manifest:api', 'manifest:web', 'third-party:Resend', 'third-party:Stripe'])
+        expect(sheet.connections).toEqual([])
+    })
+
+    it('a provider that already has a connection gets no second one', async () => {
+        const root = await tempRepo({
+            'compose.yaml': 'services:\n  shop:\n    build: .\n    environment:\n      STRIPE_SECRET_KEY: $STRIPE_SECRET_KEY\n',
+            'package.json': APP,
+            '.env.example': 'STRIPE_SECRET_KEY=\nRESEND_API_KEY=\n',
+        })
+        const sheet = await scanRepo(root)
+        expect(links(sheet)).toEqual([
+            ['compose:shop', 'third-party:Resend'],
+            ['compose:shop', 'third-party:Stripe'],
+        ])
+        expect(sheet.connections.map((c) => c.evidence.map((e) => e.path))).toEqual([['.env.example'], ['compose.yaml']])
+    })
+
+    it('a provider named only by a package is not linked by this rule', async () => {
+        const root = await tempRepo({
+            // The root package runs nothing, so no service owns its dependency.
+            'package.json': '{\n  "name": "tools",\n  "dependencies": { "stripe": "17" }\n}\n',
+            'app/package.json': APP,
+            '.env.example': 'RESEND_API_KEY=\n',
+        })
+        const sheet = await scanRepo(root)
+        expect(sheet.units.map((u) => u.key)).toEqual(['manifest:app', 'third-party:Resend', 'third-party:Stripe'])
+        expect(links(sheet)).toEqual([['manifest:app', 'third-party:Resend']])
+    })
+
+    it('a cut-short scan links nothing by this rule', async () => {
+        const root = await tempRepo({ 'package.json': APP, '.env.example': 'STRIPE_SECRET_KEY=\n' })
+        let late = false
+        // Runs after every other reader, so the units are all found before the time limit passes.
+        const last = {
+            name: 'last',
+            owns: () => false,
+            run: (async (_files, read) => {
+                late = true
+                await read('package.json')
+                return emptyResult()
+            }) as Reader,
+        }
+        const sheet = await scanWith(root, { now: () => (late ? 1e9 : 0) }, [...READERS, last])
+        expect(sheet.truncated).toBe(true)
+        expect(sheet.units.map((u) => u.key)).toEqual(['manifest:.', 'third-party:Stripe'])
+        expect(sheet.connections).toEqual([])
+        expect(links(await scanRepo(root))).toEqual([['manifest:.', 'third-party:Stripe']])
+    })
+
+    it('a template in another folder links nothing', async () => {
+        const root = await tempRepo({
+            'apps/shop/package.json': APP,
+            'apps/shop/.env.example': 'STRIPE_SECRET_KEY=\n',
+            'apps/.env.example': 'RESEND_API_KEY=\nSTRIPE_SECRET_KEY=\n',
+        })
+        const sheet = await scanRepo(root)
+        expect(sheet.units.map((u) => u.key)).toContain('third-party:Resend')
+        expect(links(sheet)).toEqual([['manifest:apps/shop', 'third-party:Stripe']])
+        expect(sheet.connections[0]?.evidence.map((e) => e.path)).toEqual(['apps/shop/.env.example'])
+        // The same file counts when the scan starts in its folder.
+        expect(links(await scanRepo(root, { scopePath: './apps/' }))).toEqual([
+            ['manifest:apps/shop', 'third-party:Resend'],
+            ['manifest:apps/shop', 'third-party:Stripe'],
+        ])
+    })
+
+    it('a cloud server does not count as a second service', async () => {
+        const root = await tempRepo({
+            'package.json': APP,
+            '.env.example': 'STRIPE_SECRET_KEY=\n',
+            'infra/main.tf': 'resource "aws_instance" "host" {\n  ami = "ami-0abcdef"\n}\n',
+        })
+        const sheet = await scanRepo(root)
+        expect(sheet.units.find((u) => u.key === 'terraform:infra/aws_instance.host')?.kind).toBe('service')
+        expect(links(sheet)).toEqual([['manifest:.', 'third-party:Stripe']])
+    })
+})
+
 describe('renderPreview', () => {
     it('lists skipped files by reason and says when the scan was cut', async () => {
         const root = await tempRepo({

@@ -20,7 +20,7 @@ import { isHelmFile, readHelm } from './readers/helm.js'
 import { readKubernetes } from './readers/kubernetes.js'
 import { isServerlessFile, readServerless } from './readers/serverless.js'
 import { isPlatformFile, readPlatformFiles } from './readers/platform.js'
-import { readTerraform } from './readers/terraform.js'
+import { SERVER_TECHNOLOGIES, readTerraform } from './readers/terraform.js'
 import { readManifests } from './readers/manifests.js'
 import { readOpenApi } from './readers/openapi.js'
 import {
@@ -326,6 +326,43 @@ function unitForSpec(spec: ApiSpec, units: ScanUnit[], directories: Map<string, 
     return best?.key ?? null
 }
 
+/**
+ * The connections from a scan's only service to the outside services an env template names.
+ *
+ * Applies when exactly one unit is a `service` or `gateway`, cloud servers aside. Each `external`
+ * unit that no connection touches and that an env template names, in `root` (the folder the scan
+ * started in) or in one of the service's own directories, gets one `https` connection citing the
+ * template's lines.
+ */
+function linkLoneService(
+    units: ScanUnit[],
+    connections: ScanConnection[],
+    directories: Map<string, string[]>,
+    root: string,
+): ScanConnection[] {
+    const services = units.filter(
+        (unit) => (unit.kind === 'service' || unit.kind === 'gateway') && !(unit.technology !== null && SERVER_TECHNOLOGIES.has(unit.technology)),
+    )
+    const [service] = services
+    if (service === undefined || services.length > 1) return []
+    const folders = new Set([root, ...(directories.get(service.key) ?? directoriesOf(service))])
+    const linked = new Set(connections.flatMap((c) => [c.source, c.target]))
+    const added: ScanConnection[] = []
+    for (const unit of units) {
+        if (unit.kind !== 'external' || linked.has(unit.key)) continue
+        const lines = unit.evidence.filter((ref) => isEnvTemplate(ref.path) && folders.has(path.posix.dirname(ref.path)))
+        if (lines.length === 0) continue
+        added.push({
+            key: `${service.key}->${unit.key}`,
+            source: service.key,
+            target: unit.key,
+            protocol: 'https',
+            evidence: joinEvidence([], lines),
+        })
+    }
+    return added
+}
+
 export async function scanRepo(root: string, options: ScanOptions = {}): Promise<FactSheet> {
     return scanWith(root, options, READERS)
 }
@@ -417,9 +454,14 @@ export async function scanWith(root: string, options: ScanOptions, readers: Name
 
     const connections: ScanConnection[] = dedupeByKey(
         results.flatMap((result) => result.connections).map((c) => ({ ...c, source: end(c.source), target: end(c.target) })),
-    )
-        .filter((c) => c.source !== c.target && unitKeys.has(c.source) && unitKeys.has(c.target))
-        .sort((a, b) => compare(a.key, b.key))
+    ).filter((c) => c.source !== c.target && unitKeys.has(c.source) && unitKeys.has(c.target))
+    const truncated = walk.truncated || refused.size > 0
+    if (!truncated) {
+        // A cut-short scan may have missed a second service.
+        const scanned = path.relative(root, path.resolve(root, options.scopePath ?? '')).split(path.sep).join('/')
+        connections.push(...linkLoneService(units, connections, directories, scanned === '' ? '.' : scanned))
+    }
+    connections.sort((a, b) => compare(a.key, b.key))
     const signals: ScanSignal[] = dedupeByKey(
         results.flatMap((result) => result.signals).map((s) => ({ ...s, from: mapped(s.from) })),
     ).sort((a, b) => compare(a.key, b.key))
@@ -467,7 +509,7 @@ export async function scanWith(root: string, options: ScanOptions, readers: Name
         api_specs: apiSpecs,
         skipped: skippedList,
         skipped_counts: Object.fromEntries(Object.entries(skippedCounts).sort(([a], [b]) => compare(a, b))),
-        truncated: walk.truncated || refused.size > 0,
+        truncated,
         ...(notes.length > 0 ? { notes } : {}),
     }
 }
