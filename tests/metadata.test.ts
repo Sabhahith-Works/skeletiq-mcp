@@ -110,4 +110,21 @@ describe('SECURITY.md', () => {
         expect(security).not.toContain('does not touch your filesystem')
         expect(security).toContain('.skeletiq/scan.lock.json')
     })
+
+    it('names the second file written, the one read outside the root, and what the secret check cannot catch', () => {
+        expect(security).toContain('install-skill')
+        expect(security).toContain('.claude/skills/skeletiq-import/SKILL.md')
+        expect(security).toContain('gitdir:')
+        expect(security).toContain('`commondir`')
+        expect(security).toMatch(/cannot catch/i)
+        expect(security).toContain('`*.tfvars`')
+        expect(security).toContain('`fixtures`')
+        expect(security).toContain('follows no symbolic link')
+        expect(security).toContain('import paused')
+    })
+
+    it('says the connector can write two files', () => {
+        expect(security).toContain('can write two files')
+        expect(security).not.toContain('writes **one')
+    })
 })

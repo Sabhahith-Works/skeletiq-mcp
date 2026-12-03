@@ -94,22 +94,28 @@ change your provider keys, see billing, or delete your account, whatever scopes 
 | `generate_architecture` | Design a system from a prompt. Spends credits and takes minutes. A prompt that states no load comes back with a question instead, and nothing is charged: ask your human, and answer "Not sure yet" when they do not know rather than guessing. |
 | `get_generation_status` | Poll a generation started with `wait: false`. |
 | `critique_architecture` | Check a design against SkeletIQ's rules. Deterministic, free, stores nothing. Tell it the `domain` and the `exposure`. |
-| `check_drift` | Report what you built; hear what is missing, half done, or not in the design. |
+| `check_drift` | Report what you built; hear what is missing, half done, or not in the design. For a design with a part imported from this repository it also runs the local scan and sends what the scan found, listing it in the answer; for any other design it scans only when you pass `scan: true`, and `scan: false` never scans. A server with import paused leaves the scan's findings out and says so; your own report is still recorded. |
 | `request_decision_change` | Ask a person to change a design decision, or poll a request you filed. A person on the project reviews it in To-do; nothing changes until they accept. |
-| `scan_repo` | Scan the repo on your machine for the parts and connections its files declare. Sends nothing, writes nothing, needs no scope. |
-| `propose_import` | Build a proposed design from a fresh scan. A dry run by default; it sends only when called again with the digest the dry run returned. Needs the `import` scope. |
+| `scan_repo` | Scan the repo on your machine for the parts and connections its files declare. Sends nothing, writes nothing, needs no scope. Pass `section` and `page` to read the rows of one section, 50 a page. |
+| `propose_import` | Build a proposed design from a fresh scan. A dry run by default; it sends only when called again with the digest the dry run returned. Takes your grouping (`components`, `resolutions`), the `connections` you found that the worklist did not ask about, and your own `questions`. Needs the `import` scope. |
 
 ## Import an existing codebase
 
-1. `scan_repo(repo_root)` reads the files that declare your system, locally, and returns a preview and a worklist of connections to confirm by reading the code. Pass `scope_path` to scan one directory of a larger repo.
-2. `propose_import` with no `confirm_digest` is a dry run: it returns a summary and a digest, and the agent shows you what would be sent.
-3. When you say so, `propose_import` is called again with `confirm_digest` set to that digest. The proposal is filed, and you accept it in SkeletIQ; nothing changes before that.
+The import tools need `@skeletiq/mcp` 0.8.0 or later, and a token with the `import` scope for `propose_import`.
 
-To keep files or directories out of a scan, list them in `.skeletiq/import-ignore`, in `.gitignore` syntax. `.gitignore` is honoured as well.
+1. `scan_repo(repo_root)` reads the files that declare your system, locally, and returns a preview and a worklist of connections to confirm by reading the code. Pass `scope_path` to scan one directory of a larger repo. Pass `section` and `page` to read the rows of one section, 50 a page.
+2. `propose_import` with no `confirm_digest` is a dry run: it returns a summary and a digest, and the agent shows you what would be sent. The dry run has eight sections you can read with `show` (and `page`): `components`, `connections`, `questions`, `units`, `unit_connections`, `env_names`, `repo` and `skipped`. Pass `show` with the dry run's `digest` to read a section of a dry run this process already holds, without sending the grouping again. The secret check runs before anything is shown.
+3. When you say so, `propose_import` is called again with `confirm_digest` set to that digest. The digest is valid for 30 minutes and only in the process that printed it. The proposal is filed, and you accept it in SkeletIQ; nothing changes before that.
 
-After a send, `.skeletiq/scan.lock.json` is written in your repo. It records a hash of each cited line range and how each connection was settled, so the next scan keeps the same component ids and does not ask again about a signal you dismissed. Each send rewrites the file, and entries for parts that no longer exist are dropped, except those citing a file that was too large to read. It is never sent. What is read, written and sent is set out in [SECURITY.md](./SECURITY.md).
+The grouping is the agent's: `components` group the scanned units, `resolutions` settle the worklist (a connection, a dismissal with a reason, or an open question), `connections` add ones the code shows that the worklist did not ask about (they always need your decision, and one connection is kept per pair of parts), and `questions` raise the agent's own questions. A call that passes none of these, after a grouped dry run for the same repo and scope, is refused unless it passes `grouping: "scan_only"`.
 
-Agents that support skills can follow this procedure from a skill. Copy the `skills/skeletiq-import` folder from this package into your agent's skills folder (for example `.claude/skills/` in a repo). Agents without skills get the short form in the server's instructions.
+What the scan reads: Compose files, Kubernetes manifests, Helm `Chart.yaml`, Dockerfiles, package manifests (`package.json`, `pyproject.toml`, `requirements*.txt`, `go.mod`, `pom.xml`, `build.gradle` and `build.gradle.kts`, `Cargo.toml`, `Gemfile`, `composer.json`, `*.csproj`), `Procfile`, `fly.toml`, Serverless and AWS SAM templates, Spring configuration, Terraform, OpenAPI specs, and variable names in env templates such as `.env.example` and `.env.example.complete`. It never opens `.env` files, `*.tfvars` or other secret-named files, follows no symbolic link, and opens no file over 1 MB.
+
+To keep files or directories out of a scan, list them in `.skeletiq/import-ignore`, in `.gitignore` syntax. `.gitignore` is honoured as well. Folders named `fixtures`, `__fixtures__`, `testdata`, `test-fixtures` or `__snapshots__` are left out by default; to include one, add a line starting with `!` for it in `.skeletiq/import-ignore`.
+
+After a send, `.skeletiq/scan.lock.json` is written in your repo. It records a hash of each cited line range and how each connection was settled, so the next scan keeps the same component ids and does not ask again about a signal you dismissed. Each send rewrites the file, and entries for parts that no longer exist are dropped, except those citing a file that was too large to read. It is never sent. You may commit it or add it to `.gitignore`. What is read, written and sent is set out in [SECURITY.md](./SECURITY.md).
+
+Agents that support skills can follow this procedure from a skill. In a repo, run `npx -y @skeletiq/mcp install-skill` to write `.claude/skills/skeletiq-import/SKILL.md` into the current folder (`--force` replaces a different file that is already there); it needs no token and makes no network call. For another agent, copy the `skills/skeletiq-import` folder from this package into its skills folder. Agents without skills get the short form in the server's instructions.
 
 ## How a session goes
 

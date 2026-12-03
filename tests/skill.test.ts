@@ -58,6 +58,15 @@ describe('the import skill', () => {
         expect(skill).toContain('A call without your grouping after a grouped dry run is refused unless `grouping` is `scan_only`.')
     })
 
+    it('is the file the README and SECURITY.md say install-skill writes', () => {
+        const readme = readFileSync(fileURLToPath(new URL('../README.md', import.meta.url)), 'utf8')
+        const security = readFileSync(fileURLToPath(new URL('../SECURITY.md', import.meta.url)), 'utf8')
+        for (const doc of [readme, security]) {
+            expect(doc).toContain('install-skill')
+            expect(doc).toContain('.claude/skills/skeletiq-import/SKILL.md')
+        }
+    })
+
     it('names only tools the server registers', async () => {
         harness = await startHarness(fakeApi(baseRoutes()).fetch)
         const registered = new Set((await harness.listTools()).map((tool) => tool.name))

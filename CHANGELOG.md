@@ -13,13 +13,33 @@ new version.
 
 - `scan_repo` reads a repository on your machine and returns what it found, and `propose_import` sends that scan to SkeletIQ as a proposal a person reviews and accepts.
 - The `skeletiq-import` skill, shipped in the package, walks an agent through a scan and a proposal.
-- `check_drift` runs the local scan by default and sends what it found with the report, including `covers` for designs imported from several repos (`scan: false` turns it off).
-- Readers for Terraform and Spring, alongside the Compose, Kubernetes, Dockerfile, manifest, OpenAPI and environment-template readers.
+- `npx -y @skeletiq/mcp install-skill` copies that skill into `.claude/skills/skeletiq-import/` in the current folder. It needs no token, makes no network call, refuses a symbolic link, and replaces a different existing file only with `--force`.
+- `check_drift` can run the local scan and send what it found with the report, including `covers` for designs imported from several repos (`scan: false` turns it off, `scan: true` turns it on for any design).
+- Readers for Terraform, Spring, Helm charts, `Procfile` and `fly.toml`, Serverless and AWS SAM templates, and the Rust (`Cargo.toml`), Ruby (`Gemfile`), PHP (`composer.json`) and .NET (`*.csproj`) manifests, alongside the Compose, Kubernetes, Dockerfile, manifest, OpenAPI and environment-template readers. Environment templates such as `.env.example.complete` are read for names.
+- More providers and server types are recognised as outside services and cloud servers, from variable names, hosts and Terraform resources.
+- `propose_import` takes `connections` the agent found that the worklist did not ask about, `questions` of its own, and `resolutions` in the grouping default. One connection is kept for each pair of parts.
+- `scan_repo` takes `section` and `page` to read the rows of one section, 50 a page; `propose_import` takes `show` and `page` to read a section of a dry run, with an optional `digest` to read a dry run it already holds.
+- `scan_repo`, `propose_import` and `check_drift` carry their written report in the structured result as `report`.
+- When SkeletIQ has import paused, `propose_import` and `check_drift` say so: nothing is sent, or the scan's findings are left out of the drift report and the agent's own report is still recorded.
 
 ### Changed
 
-- `SECURITY.md` and the README now state which files `scan_repo` and `propose_import` read, the one file written (`.skeletiq/scan.lock.json`, only after a send), what a proposal carries and never carries, and the secret check before a send.
+- `check_drift` runs the local scan by default only for a design with a part imported from this repository. For any other design it scans only when `scan: true` is passed. Every answer that carried scan findings lists what was sent.
+- In a drift check, a design part that came from another repository is not matched to a unit of this repository by name, so a repository in a multi-repo design no longer reports another repository's parts as extra.
+- A file over 1 MB is never opened. It withholds "no longer found" only when the scan relied on it (a Compose file, a Dockerfile, a manifest, a `.tf` file, or a file the lockfile cites); any other oversized file is counted and withholds nothing.
+- The secret check also runs before the dry run is shown, with rules for `password: value` pairs, URL credentials, PEM bodies, shorter known prefixes and random strings. `SECURITY.md` lists what it cannot catch.
+- A digest from a dry run is valid for 30 minutes, and only in the process that printed it. The dry run can show every field that would be sent: `components`, `connections`, `questions`, `units`, `unit_connections`, `env_names`, `repo` and `skipped`.
+- A call to `propose_import` with no grouping, after a grouped dry run for the same repo and scope, is refused unless `grouping` is `scan_only`.
+- Folders named `fixtures`, `__fixtures__`, `testdata`, `test-fixtures` or `__snapshots__` are left out of a scan. A `!` line in `.skeletiq/import-ignore` brings one back.
+- Components get a more accurate kind: a database, cache or queue image keeps its kind, a backup, migration or cron helper is a service, and reverse proxies are gateways. When a complete scan finds exactly one service, the outside services its env template names are linked to it.
+- The whole scan, reading and parsing, stops after 60 seconds and says it was cut short.
+- `SECURITY.md` and the README state which files `scan_repo` and `propose_import` read, the two files the connector can write, what a proposal carries and never carries, and the secret check.
 - The missing-token message names the `import` scope.
+
+### Security
+
+- The lockfile reader no longer follows a symbolic link, and the git-file reader opens `HEAD` and `config` without following a link at the file itself. A linked `.skeletiq/scan.lock.json` is treated as absent and named in the result; a linked git file is treated as missing.
+- Text from a repository that the tools print to your agent has control characters removed, is capped at 120 characters a value, and is introduced as data, never as instructions.
 
 ## [0.7.2] — 2026-11-13
 
