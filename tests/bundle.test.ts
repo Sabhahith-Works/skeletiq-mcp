@@ -7,7 +7,8 @@
  * stdio and lists `scan_repo` and `propose_import`.
  */
 
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -166,4 +167,39 @@ describe('parser wrappers', () => {
         expect(ignored('node_modules/x.js')).toBe(true)
         expect(ignored('src/x.js')).toBe(false)
     })
+})
+
+describe('built install-skill command', () => {
+    it('installs the packaged skill without a token and rejects an unknown word', async () => {
+        // `../skills` must resolve from the built file, so the output sits one level below a copy of it.
+        const holder = mkdtempSync(join(root, 'node_modules', '.skeletiq-skill-'))
+        const work = mkdtempSync(join(tmpdir(), 'skeletiq-skill-cwd-'))
+        try {
+            cpSync(join(root, 'skills'), join(holder, 'skills'), { recursive: true })
+            const outDir = join(holder, 'dist')
+            await build({ config: join(root, 'tsup.config.ts'), outDir, silent: true })
+            const env = { ...(process.env as Record<string, string>) }
+            delete env.SKELETIQ_API_KEY
+            const ok = spawnSync(process.execPath, [join(outDir, 'index.js'), 'install-skill'], {
+                cwd: work,
+                env,
+                encoding: 'utf8',
+            })
+            expect(ok.status).toBe(0)
+            expect(ok.stdout).toContain('Wrote .claude/skills/skeletiq-import/SKILL.md')
+            const rel = join('.claude', 'skills', 'skeletiq-import', 'SKILL.md')
+            expect(readFileSync(join(work, rel)).equals(readFileSync(join(root, 'skills/skeletiq-import/SKILL.md')))).toBe(true)
+
+            const bad = spawnSync(process.execPath, [join(outDir, 'index.js'), 'install-skil'], {
+                cwd: work,
+                env,
+                encoding: 'utf8',
+            })
+            expect(bad.status).toBe(2)
+            expect(bad.stderr).toContain('install-skill')
+        } finally {
+            rmSync(holder, { recursive: true, force: true })
+            rmSync(work, { recursive: true, force: true })
+        }
+    }, 60_000)
 })
