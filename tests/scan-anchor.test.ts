@@ -4,7 +4,7 @@ import path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { checkAnchor, checkCitation, readLines } from '../src/scan/anchor.js'
+import { checkAnchor, checkCitation, checkReadable, readLines } from '../src/scan/anchor.js'
 import { MAX_SCAN_FILE_BYTES } from '../src/scan/limits.js'
 
 let base: string
@@ -93,6 +93,33 @@ describe('checkCitation', () => {
     })
 })
 
+describe('checkReadable', () => {
+    it('verifies a line it can read, whatever the line holds', async () => {
+        await put('a.ts', 'one\ntwo\n')
+        expect(await checkReadable(root, { path: 'a.ts', start_line: 2, end_line: 2 })).toEqual({
+            path: 'a.ts',
+            start_line: 2,
+            end_line: 2,
+            status: 'verified',
+        })
+    })
+
+    it('fails with the reason for a missing file, a secret-named file and lines that cannot be read', async () => {
+        await put('a.ts', 'one\ntwo\n')
+        await put('.env', 'redis=1\n')
+        const reason = async (path: string, start_line = 1, end_line = 1) => {
+            const result = await checkReadable(root, { path, start_line, end_line })
+            expect(result.status).toBe('failed')
+            return result.reason
+        }
+        expect(await reason('nope.ts')).toBe('file not found')
+        expect(await reason('.env')).toBe('file is secret-named, a link, or not readable text')
+        expect(await reason('../outside.ts')).toBe('outside the repository')
+        expect(await reason('a.ts', 2, 9)).toBe('cited lines are past the end of the file')
+        expect(await reason('a.ts', 2, 1)).toBe('line range is not valid (1-based, start at or before end)')
+    })
+})
+
 describe('readLines', () => {
     it('reads a 1-based inclusive span and normalises line endings', async () => {
         await put('a.txt', 'a\r\nb\r\nc\r\n')
@@ -120,5 +147,18 @@ describe('checkAnchor', () => {
         })
         expect(one.state).toBe('proposed')
         expect(one.evidence).toHaveLength(2)
+    })
+
+    it('says which side holds its name', async () => {
+        await put('a.ts', 'api calls db\n')
+        const refs = [{ path: 'a.ts', start_line: 1, end_line: 1 }]
+        const sides = async (sourceName: string, targetName: string) => {
+            const { sourceHolds, targetHolds } = await checkAnchor(root, { sourceRefs: refs, sourceName, targetRefs: refs, targetName })
+            return [sourceHolds, targetHolds]
+        }
+        expect(await sides('api', 'db')).toEqual([true, true])
+        expect(await sides('api', 'cache')).toEqual([true, false])
+        expect(await sides('web', 'db')).toEqual([false, true])
+        expect(await sides('web', 'cache')).toEqual([false, false])
     })
 })

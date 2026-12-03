@@ -5,6 +5,7 @@
  * and the send, not the readers.
  */
 
+import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -19,7 +20,7 @@ import { DesignResolver } from '../src/lib/resolve.js'
 import { LOCKFILE_PATH, readLockfile, writeLockfile } from '../src/scan/lockfile.js'
 import { buildProposal, capProblems } from '../src/scan/proposal.js'
 import { CUT_SHORT_LINE, runProposeImport, type ProposeInput } from '../src/scan/run.js'
-import type { FactSheet, ScanSignal, ScanUnit } from '../src/scan/types.js'
+import { importProposalRequest, type FactSheet, type ScanSignal, type ScanUnit } from '../src/scan/types.js'
 import { PROJECT_ID, TEST_CONFIG, fakeApi, type Route } from './harness.js'
 
 let root: string
@@ -486,8 +487,20 @@ describe('the proposal', () => {
             components: [{ name: 'Backend', type: 'service', unit_keys: ['compose:api'] }],
         })
         expect(built.problems).toContain(
-            'grouping is scan_only, so the components and resolutions you passed were not used. Pass grouping: agent to use them.',
+            'grouping is scan_only, so the components you passed were not used. Pass grouping: agent to use them.',
         )
+        const line = { path: 'docker-compose.yml', start_line: 1, end_line: 1 }
+        const added = await buildProposal(root, sheet(), {
+            grouping: 'scan_only',
+            components: [{ name: 'Backend', type: 'service', unit_keys: ['compose:api'] }],
+            added_connections: [{ source_unit_key: 'compose:api', target_unit_key: 'compose:db', source_refs: [line], target_refs: [line] }],
+            added_questions: [{ text: 'What sends the mail?' }],
+        })
+        expect(added.problems).toEqual([
+            'grouping is scan_only, so the components, connections and questions you passed were not used. Pass grouping: agent to use them.',
+        ])
+        expect(added.request.connections).toEqual([])
+        expect(added.request.open_questions).toHaveLength(3)
         const plain = await buildProposal(root, sheet(), { grouping: 'scan_only' })
         expect(plain.problems.some((line) => line.startsWith('grouping is scan_only'))).toBe(false)
     })
@@ -796,6 +809,239 @@ describe('failure paths', () => {
         expect(sent.isError).toBe(true)
         expect(text(sent)).toContain('accepted the request but its answer could not be read')
         await untouched()
+    })
+})
+
+describe('what the agent adds', () => {
+    const API_LINE = { path: 'app.ts', start_line: 1, end_line: 1 }
+    const DB_LINE = { path: 'app.ts', start_line: 2, end_line: 2 }
+    const OTHER_LINE = { path: 'app.ts', start_line: 3, end_line: 3 }
+    const LINK = { source_unit_key: 'compose:api', target_unit_key: 'compose:db', source_refs: [API_LINE], target_refs: [DB_LINE] }
+
+    beforeEach(async () => {
+        await writeFile(path.join(root, 'app.ts'), 'const api = start()\nconnect(db)\nnothing here\n')
+    })
+
+    const build = (input: Omit<Parameters<typeof buildProposal>[2], 'grouping'>, over: Partial<FactSheet> = {}) =>
+        buildProposal(root, sheet({ signals: [], ...over }), { grouping: 'agent', ...input })
+
+    it('an added connection is always proposed, even when both names verify', async () => {
+        const built = await build({ added_connections: [{ ...LINK, protocol: ' SQL ', label: 'reads', is_async: false, scan_confidence: 'declared' } as never] })
+        expect(built.request.connections).toEqual([
+            {
+                key: 'link:compose:api->compose:db',
+                source: 'imp_api',
+                target: 'imp_db',
+                scan_confidence: 'proposed',
+                evidence: [
+                    { path: 'app.ts', status: 'verified', start_line: 1, end_line: 1 },
+                    { path: 'app.ts', status: 'verified', start_line: 2, end_line: 2 },
+                ],
+                protocol: 'SQL',
+                label: 'reads',
+                is_async: false,
+            },
+        ])
+        expect(built.problems).toEqual([])
+        expect(built.lock.entries['link:compose:api->compose:db']).toEqual([
+            { ...API_LINE, sha256: createHash('sha256').update('const api = start()').digest('hex') },
+            { ...DB_LINE, sha256: createHash('sha256').update('connect(db)').digest('hex') },
+        ])
+        expect(importProposalRequest.safeParse(built.request).success).toBe(true)
+    })
+
+    it('an added connection without lines is left out and says why', async () => {
+        const built = await build({
+            added_connections: [
+                { ...LINK, source_refs: [] },
+                { ...LINK, target_refs: [] },
+                { ...LINK, source_refs: [], target_refs: [] },
+            ],
+        })
+        expect(built.request.connections).toEqual([])
+        expect(built.problems).toEqual([
+            'Connection compose:api -> compose:db: no lines are cited for the source, so it was left out. Pass source_refs.',
+            'Connection compose:api -> compose:db: no lines are cited for the target, so it was left out. Pass target_refs.',
+            'Connection compose:api -> compose:db: no lines are cited for the source or the target, so it was left out. Pass source_refs and target_refs.',
+        ])
+    })
+
+    it('an added connection with an unknown unit, both ends in one component or a key that is too long is left out', async () => {
+        const unknown = await build({
+            added_connections: [
+                { ...LINK, source_unit_key: 'compose:nope' },
+                { ...LINK, target_unit_key: 'compose:nope' },
+                { ...LINK, source_unit_key: 'compose:x', target_unit_key: 'compose:y' },
+            ],
+        })
+        expect(unknown.request.connections).toEqual([])
+        expect(unknown.problems).toEqual([
+            'Connection compose:nope -> compose:db: the source is not in the scan, so it was left out. Use unit keys from scan_repo, or ask in questions.',
+            'Connection compose:api -> compose:nope: the target is not in the scan, so it was left out. Use unit keys from scan_repo, or ask in questions.',
+            'Connection compose:x -> compose:y: the source and target are not in the scan, so it was left out. Use unit keys from scan_repo, or ask in questions.',
+        ])
+
+        const together = await build({
+            components: [{ name: 'Shop', type: 'service', unit_keys: ['compose:api', 'compose:db'] }],
+            added_connections: [LINK],
+        })
+        expect(together.request.connections).toEqual([])
+        expect(together.problems).toEqual([
+            'Connection compose:api -> compose:db: both ends are in one component, so it was left out. Put them in two components to send it.',
+        ])
+
+        const longKeys = ['a', 'b'].map((letter) => letter.repeat(300)) as [string, string]
+        const long = await build(
+            { added_connections: [{ ...LINK, source_unit_key: longKeys[0], target_unit_key: longKeys[1] }] },
+            { units: [unit('api', { key: longKeys[0] }), unit('db', { key: longKeys[1] })] },
+        )
+        expect(long.request.connections).toEqual([])
+        expect(long.problems).toEqual([
+            `Connection ${'a'.repeat(100)}… -> ${'b'.repeat(100)}…: its key is over 512 characters, so it was left out. Raise it in questions instead.`,
+        ])
+    })
+
+    it('an added connection that is already there is not sent twice', async () => {
+        const declared = {
+            key: 'compose:api->compose:db',
+            source: 'compose:api',
+            target: 'compose:db',
+            protocol: null,
+            evidence: [{ path: 'docker-compose.yml', start_line: 1, end_line: 2 }],
+        }
+        const known = await build({ added_connections: [LINK] }, { connections: [declared] })
+        expect(known.request.connections!.map((c) => c.key)).toEqual(['compose:api->compose:db'])
+        expect(known.problems).toEqual([
+            'Connection compose:api -> compose:db: a declared connection already joins these components, so it was left out. Remove it from connections.',
+        ])
+
+        const asked = signal('api', 'DB_HOST')
+        const resolved = await build(
+            {
+                resolutions: [{ signal_key: asked.key, kind: 'connection', target_unit_key: 'compose:db', source_refs: [API_LINE], target_refs: [DB_LINE] }],
+                added_connections: [LINK],
+            },
+            { signals: [asked] },
+        )
+        expect(resolved.request.connections!.map((c) => c.key)).toEqual([`connection:${asked.key}`])
+        expect(resolved.problems).toEqual([
+            'Connection compose:api -> compose:db: a connection from your resolutions already joins these components, so it was left out. Remove it from connections.',
+        ])
+
+        const back = { ...LINK, source_unit_key: 'compose:db', target_unit_key: 'compose:api', source_refs: [DB_LINE], target_refs: [API_LINE] }
+        const twice = await build({ added_connections: [LINK, LINK, back] })
+        expect(twice.request.connections!.map((c) => c.key)).toEqual(['link:compose:api->compose:db', 'link:compose:db->compose:api'])
+        expect(twice.problems).toEqual([
+            'Connection compose:api -> compose:db: an earlier entry in connections already joins these components, so it was left out. Remove it from connections.',
+        ])
+    })
+
+    it('added connections over the limit are counted', async () => {
+        const units = Array.from({ length: 24 }, (_, i) => unit(`u${i}`))
+        const links = units
+            .flatMap((from) => units.filter((to) => to !== from).map((to) => ({ ...LINK, source_unit_key: from.key, target_unit_key: to.key })))
+            .slice(0, 503)
+        const built = await build({ added_connections: links }, { units })
+        expect(built.request.connections).toHaveLength(500)
+        expect(built.problems).toContain(
+            '3 added connections were not sent (the limit is 500). Group more units into each component, or narrow the scan with scope_path.',
+        )
+        expect(built.problems.filter((line) => line.includes('were not sent'))).toHaveLength(1)
+        expect(capProblems(built.request)).toEqual([])
+    })
+
+    it('an added question reaches open questions without a signal', async () => {
+        const asked = signal('api', 'CACHE_HOST')
+        const built = await build(
+            { added_questions: [{ text: '  What sends the mail?  ', refs: [OTHER_LINE] }, { text: 'What sends the mail?' }] },
+            { signals: [asked] },
+        )
+        const hash = createHash('sha256').update('What sends the mail?').digest('hex').slice(0, 16)
+        expect(built.request.open_questions!.map((q) => q.key)).toEqual([`question:${asked.key}`, `question:added:${hash}`])
+        expect(built.request.open_questions![1]).toEqual({
+            key: `question:added:${hash}`,
+            text: 'What sends the mail?',
+            evidence: [{ path: 'app.ts', status: 'verified', start_line: 3, end_line: 3 }],
+        })
+        expect(built.problems).toEqual(['Question "What sends the mail?" was passed more than once; only the first was sent.'])
+        expect(built.request.coverage).toEqual({ signals_total: 1, signals_closed: 0, dismissed: 0 })
+        expect(importProposalRequest.safeParse(built.request).success).toBe(true)
+    })
+
+    it('the note names the missing name', async () => {
+        const asked = signal('api', 'DB_HOST')
+        const resolve = (source: typeof API_LINE, target: typeof API_LINE) =>
+            build(
+                { resolutions: [{ signal_key: asked.key, kind: 'connection', target_unit_key: 'compose:db', source_refs: [source], target_refs: [target] }] },
+                { signals: [asked] },
+            )
+        const half = await resolve(API_LINE, OTHER_LINE)
+        expect(half.request.connections![0]!.scan_confidence).toBe('proposed')
+        expect(half.problems).toEqual(['api -> db: no cited line holds "db", so a person decides it.'])
+        expect((await resolve(OTHER_LINE, OTHER_LINE)).problems).toEqual(['api -> db: no cited line holds "api" or "db", so a person decides it.'])
+        const both = await resolve(API_LINE, DB_LINE)
+        expect(both.request.connections![0]!.scan_confidence).toBe('anchored')
+        expect(both.problems).toEqual([])
+
+        const added = await build({ added_connections: [{ ...LINK, source_refs: [OTHER_LINE] }] })
+        expect(added.request.connections).toHaveLength(1)
+        expect(added.problems).toEqual(['api -> db: no cited line holds "api", so a person decides it.'])
+    })
+
+    it('an added connection changes the digest', async () => {
+        const plain = await build({})
+        expect((await build({ added_connections: [], added_questions: [] })).digest).toBe(plain.digest)
+        const linked = await build({ added_connections: [LINK] })
+        expect(linked.digest).not.toBe(plain.digest)
+        expect((await build({ added_connections: [LINK] })).digest).toBe(linked.digest)
+        expect((await build({ added_questions: [{ text: 'Why?' }] })).digest).not.toBe(plain.digest)
+    })
+
+    it('a blank question is left out and an unreadable citation says why', async () => {
+        const built = await build({
+            added_questions: [{ text: ' \n ' }, { text: 'What is this?', refs: [{ path: 'gone.ts', start_line: 1, end_line: 1 }] }],
+        })
+        expect(built.request.open_questions!.map((q) => q.text)).toEqual(['What is this?'])
+        expect(built.request.open_questions![0]!.evidence).toEqual([
+            { path: 'gone.ts', status: 'failed', start_line: 1, end_line: 1, reason: 'file not found' },
+        ])
+        expect(built.problems).toEqual(['Question 1: its text is blank, so it was left out. Write what you want the person to answer.'])
+    })
+
+    it('citations and text past their limits are cut with a note', async () => {
+        const built = await build({
+            added_connections: [{ ...LINK, source_refs: Array.from({ length: 5 }, () => API_LINE) }],
+            added_questions: [{ text: 'q'.repeat(501), refs: Array.from({ length: 7 }, () => API_LINE) }],
+        })
+        expect(built.request.connections![0]!.evidence).toHaveLength(5)
+        expect(built.request.open_questions![0]!.text).toBe('q'.repeat(500))
+        expect(built.request.open_questions![0]!.evidence).toHaveLength(5)
+        const label = `Question "${'q'.repeat(60)}…"`
+        expect(built.problems).toEqual([
+            'api -> db: 1 of its 6 citations were not sent (the limit is 5). Cite fewer lines.',
+            `${label} was cut to 500 characters. Shorten it to send all of it.`,
+            `${label}: 2 of its 7 citations were not sent (the limit is 5). Cite fewer lines.`,
+        ])
+
+        const asked = signal('api', 'DB_HOST')
+        const five = Array.from({ length: 5 }, () => API_LINE)
+        const resolved = await build(
+            { resolutions: [{ signal_key: asked.key, kind: 'connection', target_unit_key: 'compose:db', source_refs: five, target_refs: [DB_LINE] }] },
+            { signals: [asked] },
+        )
+        expect(resolved.request.connections![0]!.scan_confidence).toBe('anchored')
+        expect(resolved.request.connections![0]!.evidence).toEqual(five.map((line) => ({ ...line, status: 'verified' })))
+        expect(resolved.problems).toEqual(['api -> db: 1 of its 6 citations were not sent (the limit is 5). Cite fewer lines.'])
+    })
+
+    it('more than 100 questions are refused by name', async () => {
+        const questions = Array.from({ length: 98 }, (_, i) => ({ text: `Question number ${i}?` }))
+        const { run, api } = setup([POST_OK])
+        const refused = await run({ questions })
+        expect(refused.isError).toBe(true)
+        expect(text(refused)).toContain('questions: 101 (the limit is 100)')
+        expect(api.calls).toEqual([])
+        expect((await run({ questions: questions.slice(1) })).isError).toBeFalsy()
     })
 })
 

@@ -395,6 +395,57 @@ describe('propose_import', () => {
         )
     })
 
+    it('a secret in an added question is refused before anything is shown', async () => {
+        const result = await harness!.call('propose_import', {
+            repo_root: root,
+            show: 'questions',
+            questions: [{ text: 'Is password: hunter2xyz still used?' }],
+        })
+
+        expect(result.isError).toBe(true)
+        expect(text(result)).toMatch(/open_questions\[\d+\]\.text \(rule yaml-credential/)
+        expect(text(result)).toMatch(/Nothing was shown or sent\.$/)
+        expect(JSON.stringify(result)).not.toContain('hunter2xyz')
+        expect(api.calls).toEqual([])
+    })
+
+    it('connections alone use agent grouping', async () => {
+        await writeFile(path.join(root, 'docker-compose.pair.yml'), 'services:\n  alpha:\n    image: nginx\n  bravo:\n    image: nginx\n')
+        await writeFile(path.join(root, 'pair.txt'), 'alpha calls bravo\n')
+        const line = { path: 'pair.txt', start_line: 1, end_line: 1 }
+        const result = await harness!.call('propose_import', {
+            repo_root: root,
+            show: 'connections',
+            connections: [{ source_unit_key: 'compose:alpha', target_unit_key: 'compose:bravo', source_refs: [line], target_refs: [line] }],
+        })
+
+        expect(text(result).split('\n')).toContain('Grouping: agent')
+        const { items } = result.structuredContent?.['section'] as { items: { key: string; scan_confidence: string }[] }
+        expect(items.find((item) => item.key === 'link:compose:alpha->compose:bravo')?.scan_confidence).toBe('proposed')
+
+        const asked = await harness!.call('propose_import', { repo_root: root, questions: [{ text: 'What sends the mail?' }] })
+        expect(text(asked).split('\n')).toContain('Grouping: agent')
+        const plain = await harness!.call('propose_import', { repo_root: root, connections: [], questions: [] })
+        expect(text(plain).split('\n')).toContain('Grouping: scan_only')
+    })
+
+    it('a re-scan says its questions were not stored', async () => {
+        await harness!.close()
+        api = fakeApi(
+            baseRoutes([{ match: 'POST /api/v1/import-proposals', status: 201, body: { ...FILED, kind: 'observation', differences: 0 } }]),
+        )
+        harness = await startHarness(api.fetch)
+        const questions = [{ text: 'What sends the mail?' }]
+        const dry = await harness.call('propose_import', { repo_root: root, questions })
+        const sent = await harness.call('propose_import', { repo_root: root, questions, confirm_digest: String(dry.structuredContent?.['digest']) })
+        const open = (dry.structuredContent?.['counts'] as { questions: number }).questions
+
+        const body = importCalls().find((call) => call.method === 'POST')?.body as { open_questions: { text: string }[] }
+        expect(body.open_questions.map((question) => question.text)).toContain('What sends the mail?')
+        expect(body.open_questions).toHaveLength(open)
+        expect(text(sent).split('\n')).toContain(`This was a re-scan, so its ${open} open question(s) were not stored. Ask the person about them.`)
+    })
+
     it('an unknown section is refused by the input schema', async () => {
         const result = await harness!.call('propose_import', { repo_root: root, show: 'secrets' })
 

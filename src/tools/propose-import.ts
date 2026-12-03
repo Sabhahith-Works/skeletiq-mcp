@@ -44,6 +44,21 @@ const resolution = z.object({
     is_async: z.boolean().optional(),
 })
 
+const addedConnection = z.object({
+    source_unit_key: z.string().describe('The key of the scanned unit that makes the call.'),
+    target_unit_key: z.string().describe('The key of the scanned unit it calls.'),
+    source_refs: z.array(lineRef).describe('Lines that hold the source\'s scanned name.'),
+    target_refs: z.array(lineRef).describe('Lines that hold the target\'s scanned name.'),
+    protocol: z.string().optional(),
+    label: z.string().optional(),
+    is_async: z.boolean().optional(),
+})
+
+const addedQuestion = z.object({
+    text: z.string().describe('What the person should answer. Never source text.'),
+    refs: z.array(lineRef).optional().describe('Lines that made you ask.'),
+})
+
 const input = z.object({
     repo_root: repoRootInput,
     scope_path: scopePathInput,
@@ -56,9 +71,11 @@ const input = z.object({
     grouping: z
         .enum(['agent', 'scan_only'])
         .optional()
-        .describe('Defaults to agent when components is given, otherwise scan_only.'),
+        .describe('Defaults to agent when components, connections or questions is given, otherwise scan_only.'),
     components: z.array(component).optional().describe('How the scanned units group into components.'),
     resolutions: z.array(resolution).optional().describe('How each worklist signal is closed.'),
+    connections: z.array(addedConnection).optional().describe('Connections you found in the code that the worklist did not ask about.'),
+    questions: z.array(addedQuestion).optional().describe('Your own questions for the person, for example about a service the scan missed.'),
     show: z.enum(SECTIONS).optional().describe('A section of the payload to read: components, connections, questions, units, unit_connections, env_names, repo or skipped.'),
     page: z.number().int().positive().optional().describe(`The page of that section, ${SECTION_PAGE_SIZE} items a page. Defaults to 1.`),
     confirm_digest: z
@@ -91,7 +108,9 @@ export function registerProposeImport(server: McpServer, client: SkeletiqClient,
                 'Builds a proposed design from a fresh scan of this repo and the grouping you pass. By default it is ' +
                 'a dry run: it returns a summary and a digest, and sends nothing. Read the sections with show ' +
                 `(components, connections, questions, units, unit_connections, env_names, repo, skipped; ${SECTION_PAGE_SIZE} items a page) and show the person what will be sent. ` +
+                'Connections you add always need a person\'s decision, even when their lines hold both names. ' +
                 'Send only when the person says so, by calling again with confirm_digest set to the digest. ' +
+                'A confirmed send also writes .skeletiq/scan.lock.json in the repo. ' +
                 'This never changes a design: a person accepts it in SkeletIQ.',
             inputSchema: input,
             outputSchema: output,

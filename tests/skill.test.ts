@@ -46,6 +46,13 @@ describe('the import skill', () => {
         expect(skill).toContain('add a line starting with ! for it in .skeletiq/import-ignore')
     })
 
+    it('says what a send writes and how to add what the scan did not ask about', () => {
+        expect(skill).toContain('`.skeletiq/scan.lock.json`')
+        expect(skill).toContain('`connections`')
+        expect(skill).toContain('`questions`')
+        expect(skill).toContain("cite lines that hold each unit's scanned name")
+    })
+
     it('names only tools the server registers', async () => {
         harness = await startHarness(fakeApi(baseRoutes()).fetch)
         const registered = new Set((await harness.listTools()).map((tool) => tool.name))

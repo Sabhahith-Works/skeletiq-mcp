@@ -35,6 +35,9 @@ export interface AnchorInput {
 
 export interface AnchorResult {
     state: 'anchored' | 'proposed'
+    /** Whether a line cited for that side holds its name. */
+    sourceHolds: boolean
+    targetHolds: boolean
     evidence: CitationResult[]
 }
 
@@ -81,6 +84,22 @@ async function whyUnreadable(root: string, ref: LineRef): Promise<string> {
     }
 }
 
+function cited(ref: LineRef): Pick<CitationResult, 'path' | 'start_line' | 'end_line'> {
+    return { path: ref.path.slice(0, MAX_CITED_PATH), start_line: ref.start_line, end_line: ref.end_line }
+}
+
+function failedCitation(ref: LineRef, reason: string): CitationResult {
+    return { ...cited(ref), status: 'failed', reason: reason.slice(0, MAX_REASON) }
+}
+
+/** Checks only that the cited lines can be read: `verified` when they can, otherwise `failed` with the reason. */
+export async function checkReadable(root: string, ref: LineRef): Promise<CitationResult> {
+    const problem = rangeProblem(ref)
+    if (problem !== null) return failedCitation(ref, problem)
+    if ((await readLines(root, ref)) === null) return failedCitation(ref, await whyUnreadable(root, ref))
+    return { ...cited(ref), status: 'verified' }
+}
+
 /**
  * Checks a citation against the token the scan matched (`ref.match`), or against `name` when the
  * citation has no `match`. A token or name `in: 'lines'` must appear in the cited lines as a whole
@@ -88,8 +107,8 @@ async function whyUnreadable(root: string, ref: LineRef): Promise<string> {
  * ignoring case, and the cited lines must still be readable. Anything else is `failed`.
  */
 export async function checkCitation(root: string, ref: LineRef, name: string): Promise<CitationResult> {
-    const base = { path: ref.path.slice(0, MAX_CITED_PATH), start_line: ref.start_line, end_line: ref.end_line }
-    const failed = (reason: string): CitationResult => ({ ...base, status: 'failed', reason: reason.slice(0, MAX_REASON) })
+    const base = cited(ref)
+    const failed = (reason: string): CitationResult => failedCitation(ref, reason)
 
     const problem = rangeProblem(ref)
     if (problem !== null) return failed(problem)
@@ -119,5 +138,7 @@ export async function checkAnchor(root: string, input: AnchorInput): Promise<Anc
         side(input.targetRefs, input.targetName),
     ])
     const holds = (results: CitationResult[]): boolean => results.some((r) => r.status === 'verified')
-    return { state: holds(source) && holds(target) ? 'anchored' : 'proposed', evidence: [...source, ...target] }
+    const sourceHolds = holds(source)
+    const targetHolds = holds(target)
+    return { state: sourceHolds && targetHolds ? 'anchored' : 'proposed', sourceHolds, targetHolds, evidence: [...source, ...target] }
 }

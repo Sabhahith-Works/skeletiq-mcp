@@ -3,14 +3,16 @@
  *
  * Declared facts (units, their states, declared connections, env names, skip counts and whether
  * the scan was cut short) come from the fact sheet. The agent's input can name groups, close
- * signals and cite lines; it cannot set a unit's state or a component's `declared` state, because
- * the request is built field by field and no field of the input is copied through.
+ * signals, add connections and questions, and cite lines; it cannot set a unit's state or a
+ * component's or connection's `declared` state, because the request is built field by field and
+ * the input has no state field that is copied through.
  */
 
 import { createHash } from 'node:crypto'
 
-import { checkAnchor, checkCitation, readLines, type CitationResult } from './anchor.js'
+import { checkAnchor, checkCitation, checkReadable, readLines, type AnchorResult, type CitationResult } from './anchor.js'
 import { hashLines, readLockfile, type LockEntry, type Lockfile, type Resolution } from './lockfile.js'
+import { display } from './preview.js'
 import {
     MAX_IMPORT_COMPONENTS,
     MAX_IMPORT_CONNECTIONS,
@@ -27,6 +29,7 @@ import {
     PROTOCOL_MAX,
     QUESTION_MAX,
     REASON_MAX,
+    proposedConnection,
     type CodeEvidence,
     type FactSheet,
     type ImportProposalRequest,
@@ -69,11 +72,32 @@ export interface ResolutionInput {
     is_async?: boolean
 }
 
+/** A connection the agent found in the code that no signal asks about. */
+export interface AddedConnection {
+    source_unit_key: string
+    target_unit_key: string
+    /** Lines that hold the source's name. */
+    source_refs: LineRef[]
+    /** Lines that hold the target's name. */
+    target_refs: LineRef[]
+    protocol?: string
+    label?: string
+    is_async?: boolean
+}
+
+/** A question of the agent's own, for a person to answer. */
+export interface AddedQuestion {
+    text: string
+    refs?: LineRef[]
+}
+
 export interface ProposalInput {
     grouping: 'agent' | 'scan_only'
     target?: Target | undefined
     components?: ComponentInput[] | undefined
     resolutions?: ResolutionInput[] | undefined
+    added_connections?: AddedConnection[] | undefined
+    added_questions?: AddedQuestion[] | undefined
 }
 
 export interface BuiltProposal {
@@ -89,6 +113,10 @@ export const COMPONENT_ID_KEY_PREFIX = 'component:'
 
 const ID_PATTERN = /^imp_[a-z0-9_]+$/
 const ID_SLUG_MAX = 120
+const QUESTION_HASH_LENGTH = 16
+/** Characters of a unit key and of a name or question kept in a problem line, so the line keeps its ending. */
+const PROBLEM_KEY_MAX = 100
+const PROBLEM_TEXT_MAX = 60
 
 /** JSON with object keys sorted, so equal values serialise to equal text. */
 export function canonicalJson(value: unknown): string {
@@ -152,6 +180,41 @@ async function evidenceOf(root: string, refs: LineRef[], names: string[]): Promi
     return out
 }
 
+/** A connection that rests on the agent's citations. */
+function citedConnection(
+    head: Omit<Connection, 'evidence' | 'protocol' | 'label' | 'is_async'>,
+    anchor: AnchorResult,
+    spec: Pick<AddedConnection, 'protocol' | 'label' | 'is_async'>,
+): Connection {
+    const out: Connection = { ...head, evidence: anchor.evidence.slice(0, MAX_IMPORT_EVIDENCE).map(sentEvidence) }
+    const protocol = clip(spec.protocol, PROTOCOL_MAX)
+    if (protocol !== undefined) out.protocol = protocol
+    const label = clip(spec.label, NAME_MAX)
+    if (label !== undefined) out.label = label
+    if (spec.is_async !== undefined) out.is_async = spec.is_async
+    return out
+}
+
+/** Says how many of `count` citations are past the limit. */
+function unsentCitations(count: number): string {
+    return `${count - MAX_IMPORT_EVIDENCE} of its ${count} citations were not sent (the limit is ${MAX_IMPORT_EVIDENCE}). Cite fewer lines.`
+}
+
+/** Says which end's name no cited line holds; null when both names hold. */
+function missingNameLine(source: ScanUnit, target: ScanUnit, anchor: AnchorResult): string | null {
+    const names = [source, target].map((unit) => display(unit.name, PROBLEM_TEXT_MAX))
+    const missing = names.filter((_, index) => !(index === 0 ? anchor.sourceHolds : anchor.targetHolds)).map((name) => `"${name}"`)
+    if (missing.length === 0) return null
+    return `${names.join(' -> ')}: no cited line holds ${missing.join(' or ')}, so a person decides it.`
+}
+
+/** Says how many of a connection's citations are past the limit; null when all are sent. */
+function unsentAnchorLine(source: ScanUnit, target: ScanUnit, anchor: AnchorResult): string | null {
+    if (anchor.evidence.length <= MAX_IMPORT_EVIDENCE) return null
+    const names = [source, target].map((unit) => display(unit.name, PROBLEM_TEXT_MAX))
+    return `${names.join(' -> ')}: ${unsentCitations(anchor.evidence.length)}`
+}
+
 function clip(text: string | undefined, max: number): string | undefined {
     if (text === undefined) return undefined
     const trimmed = text.trim()
@@ -209,6 +272,14 @@ export function capProblems(request: ImportProposalRequest): string[] {
         check(`unit keys in component ${item.id}`, item.unit_keys?.length ?? 0, MAX_IMPORT_UNIT_KEYS_PER_COMPONENT)
     }
     return out
+}
+
+/** Lock entries for the citations of `anchor` that verified. */
+function hashedAnchor(root: string, anchor: AnchorResult): Promise<LockEntry[]> {
+    return hashed(
+        root,
+        anchor.evidence.filter((item) => item.status === 'verified').map((item) => ({ path: item.path, start_line: item.start_line, end_line: item.end_line })),
+    )
 }
 
 async function hashed(root: string, refs: LineRef[]): Promise<LockEntry[]> {
@@ -286,8 +357,15 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
             problems.push(`${left.length} unit(s) were not in any component; each became its own component.`)
         }
     } else {
-        if ((input.components?.length ?? 0) > 0 || (input.resolutions?.length ?? 0) > 0) {
-            problems.push('grouping is scan_only, so the components and resolutions you passed were not used. Pass grouping: agent to use them.')
+        const unused = Object.entries({
+            components: input.components,
+            resolutions: input.resolutions,
+            connections: input.added_connections,
+            questions: input.added_questions,
+        }).flatMap(([name, list]) => ((list?.length ?? 0) > 0 ? [name] : []))
+        if (unused.length > 0) {
+            const named = [unused.slice(0, -1).join(', '), ...unused.slice(-1)].filter((part) => part !== '').join(' and ')
+            problems.push(`grouping is scan_only, so the ${named} you passed were not used. Pass grouping: agent to use them.`)
         }
         for (const unit of sheet.units) add(idFor([unit]), { name: unit.name, type: unit.kind, technology: unit.technology ?? undefined }, [unit])
     }
@@ -395,32 +473,82 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
                 continue
             }
             const connectionKey = `connection:${signal.key}`
-            const out: Connection = {
-                key: connectionKey,
-                source: sourceId,
-                target: targetId,
-                scan_confidence: anchor.state,
-                signal_key: signal.key,
-                evidence: anchor.evidence.slice(0, MAX_IMPORT_EVIDENCE).map((item) => ({
-                    path: item.path,
-                    status: item.status,
-                    start_line: item.start_line,
-                    end_line: item.end_line,
-                    ...(item.reason === undefined ? {} : { reason: item.reason }),
-                })),
-            }
-            const protocol = clip(resolution.protocol, PROTOCOL_MAX)
-            if (protocol !== undefined) out.protocol = protocol
-            const label = clip(resolution.label, NAME_MAX)
-            if (label !== undefined) out.label = label
-            if (resolution.is_async !== undefined) out.is_async = resolution.is_async
-            connections.push(out)
+            const head = { key: connectionKey, source: sourceId, target: targetId, scan_confidence: anchor.state, signal_key: signal.key }
+            connections.push(citedConnection(head, anchor, resolution))
             resolutions[signal.key] = { kind: 'connection', connection_key: connectionKey }
-            const cited = await hashed(
-                root,
-                anchor.evidence.filter((item) => item.status === 'verified').map((item) => ({ path: item.path, start_line: item.start_line, end_line: item.end_line })),
-            )
+            const missing = missingNameLine(source, target, anchor)
+            if (missing !== null) problems.push(missing)
+            const unsent = unsentAnchorLine(source, target, anchor)
+            if (unsent !== null) problems.push(unsent)
+            const cited = await hashedAnchor(root, anchor)
             if (cited.length > 0) entries[connectionKey] = cited
+        }
+    }
+
+    // Connections the agent adds are proposed whatever their lines hold; one is sent per pair of components.
+    if (input.grouping === 'agent') {
+        const taken = new Map(
+            connections.map((sent) => [
+                `${sent.source}>${sent.target}`,
+                sent.scan_confidence === 'declared' ? 'a declared connection' : 'a connection from your resolutions',
+            ]),
+        )
+        let addedOverCap = 0
+        for (const added of input.added_connections ?? []) {
+            const leftOut = (why: string, advice: string): void => {
+                const ends = [added.source_unit_key, added.target_unit_key].map((unitKey) => display(unitKey, PROBLEM_KEY_MAX))
+                problems.push(`Connection ${ends.join(' -> ')}: ${why}, so it was left out. ${advice}`)
+            }
+            const source = byKey.get(added.source_unit_key)
+            const target = byKey.get(added.target_unit_key)
+            const sourceId = unitComponent.get(added.source_unit_key)
+            const targetId = unitComponent.get(added.target_unit_key)
+            if (source === undefined || target === undefined || sourceId === undefined || targetId === undefined) {
+                const sides = sourceId === undefined && targetId === undefined ? 'source and target are' : sourceId === undefined ? 'source is' : 'target is'
+                leftOut(`the ${sides} not in the scan`, 'Use unit keys from scan_repo, or ask in questions.')
+                continue
+            }
+            if (sourceId === targetId) {
+                leftOut('both ends are in one component', 'Put them in two components to send it.')
+                continue
+            }
+            const uncited = [added.source_refs.length === 0 ? 'source' : '', added.target_refs.length === 0 ? 'target' : ''].filter((side) => side !== '')
+            if (uncited.length > 0) {
+                leftOut(`no lines are cited for the ${uncited.join(' or the ')}`, `Pass ${uncited.map((side) => `${side}_refs`).join(' and ')}.`)
+                continue
+            }
+            const connectionKey = `link:${added.source_unit_key}->${added.target_unit_key}`
+            if (!proposedConnection.shape.key.safeParse(connectionKey).success) {
+                leftOut(`its key is over ${proposedConnection.shape.key.maxLength} characters`, 'Raise it in questions instead.')
+                continue
+            }
+            const pair = `${sourceId}>${targetId}`
+            const already = taken.get(pair)
+            if (already !== undefined) {
+                leftOut(`${already} already joins these components`, 'Remove it from connections.')
+                continue
+            }
+            taken.set(pair, 'an earlier entry in connections')
+            if (connections.length >= MAX_IMPORT_CONNECTIONS) {
+                addedOverCap += 1
+                continue
+            }
+            const anchor = await checkAnchor(root, {
+                sourceRefs: added.source_refs,
+                sourceName: source.name,
+                targetRefs: added.target_refs,
+                targetName: target.name,
+            })
+            connections.push(citedConnection({ key: connectionKey, source: sourceId, target: targetId, scan_confidence: 'proposed' }, anchor, added))
+            const missing = missingNameLine(source, target, anchor)
+            if (missing !== null) problems.push(missing)
+            const unsent = unsentAnchorLine(source, target, anchor)
+            if (unsent !== null) problems.push(unsent)
+            const cited = await hashedAnchor(root, anchor)
+            if (cited.length > 0) entries[connectionKey] = cited
+        }
+        if (addedOverCap > 0) {
+            problems.push(`${addedOverCap} added connections were not sent (the limit is ${MAX_IMPORT_CONNECTIONS}). Group more units into each component, or narrow the scan with scope_path.`)
         }
     }
 
@@ -450,6 +578,30 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
         }
         questions.push(questionFor(signal))
         resolutions[signal.key] = { kind: 'open_question' }
+    }
+
+    if (input.grouping === 'agent') {
+        const asked = new Set<string>()
+        for (const [index, added] of (input.added_questions ?? []).entries()) {
+            const full = added.text.trim()
+            const text = clip(full, QUESTION_MAX)
+            if (text === undefined) {
+                problems.push(`Question ${index + 1}: its text is blank, so it was left out. Write what you want the person to answer.`)
+                continue
+            }
+            const label = `Question "${display(text, PROBLEM_TEXT_MAX)}"`
+            if (asked.has(full)) {
+                problems.push(`${label} was passed more than once; only the first was sent.`)
+                continue
+            }
+            asked.add(full)
+            if (full.length > QUESTION_MAX) problems.push(`${label} was cut to ${QUESTION_MAX} characters. Shorten it to send all of it.`)
+            const refs = added.refs ?? []
+            if (refs.length > MAX_IMPORT_EVIDENCE) problems.push(`${label}: ${unsentCitations(refs.length)}`)
+            const evidence = await Promise.all(refs.slice(0, MAX_IMPORT_EVIDENCE).map((ref) => checkReadable(root, ref)))
+            const hash = createHash('sha256').update(full).digest('hex').slice(0, QUESTION_HASH_LENGTH)
+            questions.push({ key: `question:added:${hash}`, text, evidence: evidence.map(sentEvidence) })
+        }
     }
 
     for (const unit of sheet.units) {

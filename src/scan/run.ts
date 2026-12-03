@@ -21,6 +21,8 @@ import { DATA_NOTICE, display, renderPreview, renderSection, type SectionName } 
 import {
     buildProposal,
     capProblems,
+    type AddedConnection,
+    type AddedQuestion,
     type BuiltProposal,
     type ComponentInput,
     type ResolutionInput,
@@ -83,10 +85,14 @@ export interface ScanInput {
 }
 
 export interface ProposeInput extends ScanInput {
-    /** Defaults to `agent` when `components` is given, otherwise `scan_only`. */
+    /** Defaults to `agent` when `components`, `connections` or `questions` holds an entry, otherwise `scan_only`. */
     grouping?: 'agent' | 'scan_only' | undefined
     components?: ComponentInput[] | undefined
     resolutions?: ResolutionInput[] | undefined
+    /** Connections the agent found that no signal asks about. */
+    connections?: AddedConnection[] | undefined
+    /** The agent's own questions for the person. */
+    questions?: AddedQuestion[] | undefined
     /** A project id, sent as given. */
     project_id?: string | undefined
     /** The title of an existing project to add to, or of the new project when `new_project` is true. */
@@ -324,8 +330,15 @@ export async function runProposeImport(
         const { root, sheet, lock } = opened
         const sending = input.confirm_digest !== undefined
 
-        const grouping = input.grouping ?? (input.components !== undefined && input.components.length > 0 ? 'agent' : 'scan_only')
-        const base = { grouping, components: input.components, resolutions: input.resolutions } as const
+        const fromAgent = [input.components, input.connections, input.questions].some((list) => list !== undefined && list.length > 0)
+        const grouping = input.grouping ?? (fromAgent ? 'agent' : 'scan_only')
+        const base = {
+            grouping,
+            components: input.components,
+            resolutions: input.resolutions,
+            added_connections: input.connections,
+            added_questions: input.questions,
+        } as const
 
         // Local checks come first: a refusal or a secret hit must not cost a request, and a secret must
         // not appear in a dry run.
@@ -467,6 +480,8 @@ export async function runProposeImport(
         if (filed.kind === 'observation') {
             lines.push(`This was a re-scan: ${filed.differences ?? 0} difference(s) found.`)
             if ((filed.gone_withheld ?? 0) > 0) lines.push(withheldLine(filed.gone_withheld as number, sheet))
+            const open = request.open_questions?.length ?? 0
+            if (open > 0) lines.push(`This was a re-scan, so its ${open} open question(s) were not stored. Ask the person about them.`)
         }
         if (note !== null) lines.push(`Note: ${note}.`)
         if (lockNote !== null) lines.push(lockNote)
