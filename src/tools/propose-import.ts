@@ -2,7 +2,8 @@
  * Proposing this repository as a design.
  *
  * By default a dry run: it describes the exact request and its digest, and sends nothing. It sends
- * only when `confirm_digest` equals the digest of a fresh build. A person accepts the proposal in
+ * only when `confirm_digest` equals the digest of a fresh build and was printed by this process within
+ * the last 30 minutes. A person accepts the proposal in
  * SkeletIQ; this tool has no way to change a design.
  */
 
@@ -58,12 +59,12 @@ const input = z.object({
         .describe('Defaults to agent when components is given, otherwise scan_only.'),
     components: z.array(component).optional().describe('How the scanned units group into components.'),
     resolutions: z.array(resolution).optional().describe('How each worklist signal is closed.'),
-    show: z.enum(SECTIONS).optional().describe('A section of the payload to read: components, connections, questions or units.'),
+    show: z.enum(SECTIONS).optional().describe('A section of the payload to read: components, connections, questions, units, unit_connections, env_names, repo or skipped.'),
     page: z.number().int().positive().optional().describe(`The page of that section, ${SECTION_PAGE_SIZE} items a page. Defaults to 1.`),
     confirm_digest: z
         .string()
         .optional()
-        .describe('The digest from the dry run. Set it only when the person has said to send.'),
+        .describe('The digest from a dry run made in this session in the last 30 minutes. Set it only when the person has said to send.'),
 })
 
 const output = z.object({
@@ -88,7 +89,7 @@ export function registerProposeImport(server: McpServer, client: SkeletiqClient,
             description:
                 'Builds a proposed design from a fresh scan of this repo and the grouping you pass. By default it is ' +
                 'a dry run: it returns a summary and a digest, and sends nothing. Read the sections with show ' +
-                `(components, connections, questions, units; ${SECTION_PAGE_SIZE} items a page) and show the person what will be sent. ` +
+                `(components, connections, questions, units, unit_connections, env_names, repo, skipped; ${SECTION_PAGE_SIZE} items a page) and show the person what will be sent. ` +
                 'Send only when the person says so, by calling again with confirm_digest set to the digest. ' +
                 'This never changes a design: a person accepts it in SkeletIQ.',
             inputSchema: input,

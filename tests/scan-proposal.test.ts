@@ -156,9 +156,18 @@ describe('refusals before anything is sent', () => {
         expect(api.calls).toEqual([])
     })
 
-    it('a digest that does not match is refused', async () => {
+    it('a digest this process never printed is refused', async () => {
         const { run, api } = setup([POST_OK])
         const result = await run({ confirm_digest: 'not-the-digest' })
+        expect(result.isError).toBe(true)
+        expect(text(result)).toContain('Nothing was sent: that dry run is more than 30 minutes old or was made in another session.')
+        expect(posts(api)).toEqual([])
+    })
+
+    it('a printed digest that no longer matches the payload is refused', async () => {
+        const { run, api } = setup([POST_OK])
+        const dry = await run()
+        const result = await run({ confirm_digest: digestOf(dry), new_project: true, title: 'another title' })
         expect(result.isError).toBe(true)
         expect(text(result)).toContain('the payload changed since the dry run')
         expect(posts(api)).toEqual([])
@@ -188,6 +197,74 @@ describe('the dry run', () => {
         expect(items).toHaveLength(50)
         expect(items[0]?.name).toBe('svc051')
         expect(items[49]?.name).toBe('svc100')
+    })
+
+    it('the four sections the request carries beyond the groups hold the sent values', async () => {
+        const edge = { key: 'compose:api->compose:db', source: 'compose:api', target: 'compose:db', protocol: null, evidence: [{ path: 'docker-compose.yml', start_line: 1, end_line: 2 }] }
+        const { run } = setup([POST_OK], sheet({ connections: [edge], skipped_counts: { file_cap: 3, unreadable: 1 } }))
+        const items = async (show: ProposeInput['show']) =>
+            (structured(await run({ show }))['section'] as { items: unknown[] }).items
+
+        expect(await items('env_names')).toEqual(['DB_HOST'])
+        expect(await items('repo')).toEqual([
+            { key: 'acme/shop', key_source: 'remote', name: 'shop', commit: 'abc123', branch: 'main', scope_path: null },
+        ])
+        const edges = (await items('unit_connections')) as { key: string; source: string; target: string }[]
+        expect(edges).toHaveLength(1)
+        expect(edges[0]).toMatchObject({ key: edge.key, source: edge.source, target: edge.target })
+        expect(await items('skipped')).toEqual([
+            ['file_cap', 3],
+            ['unreadable', 1],
+            { signals_total: 3, signals_closed: 0, dismissed: 0 },
+        ])
+    })
+
+    it('the summary prints each sent field with its value', async () => {
+        const edge = { key: 'compose:api->compose:db', source: 'compose:api', target: 'compose:db', protocol: null, evidence: [{ path: 'docker-compose.yml', start_line: 1, end_line: 2 }] }
+        const { run } = setup([POST_OK], sheet({ connections: [edge], skipped_counts: { file_cap: 3, unreadable: 1 } }))
+        const lines = text(await run()).split('\n')
+
+        for (const line of [
+            'Unit connections: 1',
+            'Env variable names: 1',
+            'Repo key: acme/shop (remote)',
+            'Branch: main',
+            'Scope: whole repo',
+            'Skipped: 4 files in 2 reasons',
+        ]) {
+            expect(lines).toContain(line)
+        }
+    })
+
+    it('a null branch prints none and a set scope prints the path', async () => {
+        const base = sheet()
+        const { run } = setup([POST_OK], sheet({ repo: { ...base.repo, branch: null, scope_path: 'services/api' } }))
+        const lines = text(await run()).split('\n')
+        expect(lines).toContain('Branch: none')
+        expect(lines).toContain('Scope: services/api')
+    })
+
+    it('an empty section prints none', async () => {
+        const { run } = setup([POST_OK])
+        const result = await run({ show: 'unit_connections' })
+        expect(text(result)).toContain('## unit_connections: items 0 to 0 of 0 (page 1)\nnone')
+        expect((structured(result)['section'] as { items: unknown[] }).items).toEqual([])
+    })
+
+    it('only the last 50 printed digests stay valid', async () => {
+        const { run, api } = setup([POST_OK])
+        const first = digestOf(await run())
+        let last = ''
+        for (let i = 0; i < 50; i++) last = digestOf(await run({ new_project: true, title: `t${i}` }))
+
+        const refused = await run({ confirm_digest: first })
+        expect(refused.isError).toBe(true)
+        expect(text(refused)).toContain('was made in another session')
+        expect(posts(api)).toEqual([])
+
+        const sent = await run({ confirm_digest: last, new_project: true, title: 't49' })
+        expect(sent.isError).toBeFalsy()
+        expect(posts(api)).toHaveLength(1)
     })
 
     it('says so when the scan was cut short', async () => {

@@ -3,7 +3,8 @@
  *
  * `runScanRepo` reads the repository and shows what it found; it sends nothing and writes nothing.
  * `runProposeImport` builds the request and, by default, only describes it (a dry run). It sends
- * only when `confirm_digest` equals the digest of a fresh build, and it writes the lockfile only
+ * only when `confirm_digest` equals the digest of a fresh build and was printed by this process within
+ * DIGEST_TTL_MS, and it writes the lockfile only
  * after the server answered 2xx.
  */
 
@@ -41,8 +42,37 @@ const ISSUES_SHOWN = 5
 const NOTE_MAX = 360
 /** Characters of a 422 answer relayed to the caller. */
 const FIELD_ERRORS_MAX_CHARS = 1500
-export const SECTIONS = ['components', 'connections', 'questions', 'units'] as const
+export const SECTIONS = ['components', 'connections', 'questions', 'units', 'unit_connections', 'env_names', 'repo', 'skipped'] as const
 export type Section = (typeof SECTIONS)[number]
+
+/** How long a printed digest stays valid for sending. */
+export const DIGEST_TTL_MS = 30 * 60_000
+const DIGESTS_KEPT = 50
+/** Digests this process has printed in a dry run, with the time each was printed. */
+const printedDigests = new Map<string, number>()
+
+function dropExpiredDigests(now: number): void {
+    for (const [kept, at] of printedDigests) {
+        if (now - at > DIGEST_TTL_MS) printedDigests.delete(kept)
+    }
+}
+
+function rememberDigest(digest: string): void {
+    const now = Date.now()
+    dropExpiredDigests(now)
+    printedDigests.delete(digest)
+    printedDigests.set(digest, now)
+    while (printedDigests.size > DIGESTS_KEPT) {
+        const oldest = printedDigests.keys().next().value
+        if (oldest === undefined) break
+        printedDigests.delete(oldest)
+    }
+}
+
+function digestIsLive(digest: string): boolean {
+    dropExpiredDigests(Date.now())
+    return printedDigests.has(digest)
+}
 
 export const CUT_SHORT_LINE =
     'The scan was cut short: a limit on files or time stopped it, so this list may be missing parts.'
@@ -245,6 +275,14 @@ function sectionItems(request: ImportProposalRequest, section: Section): unknown
             return request.open_questions ?? []
         case 'units':
             return request.units ?? []
+        case 'unit_connections':
+            return request.unit_connections ?? []
+        case 'env_names':
+            return request.env_names ?? []
+        case 'repo':
+            return [request.repo]
+        case 'skipped':
+            return [...Object.entries(request.skipped_counts ?? {}), ...(request.coverage !== undefined ? [request.coverage] : [])]
     }
 }
 
@@ -312,6 +350,7 @@ export async function runProposeImport(
         }
 
         if (!sending) {
+            const skippedFiles = Object.values(request.skipped_counts ?? {}).reduce((sum, n) => sum + n, 0)
             const lines = [
                 DATA_NOTICE,
                 `Dry run: nothing was sent and nothing was written. Digest: ${built.digest}`,
@@ -323,6 +362,13 @@ export async function runProposeImport(
                 `Connections: ${(request.connections ?? []).length} (${countBy(request.connections ?? [], (c) => c.scan_confidence)})`,
                 `Open questions: ${(request.open_questions ?? []).length}`,
                 `Units: ${(request.units ?? []).length}`,
+                `Unit connections: ${(request.unit_connections ?? []).length}`,
+                `Env variable names: ${(request.env_names ?? []).length}`,
+                `Repo key: ${display(request.repo.key)} (${request.repo.key_source})`,
+                `Branch: ${request.repo.branch ? display(request.repo.branch) : 'none'}`,
+                `Scope: ${request.repo.scope_path ? display(request.repo.scope_path) : 'whole repo'}`,
+                `Skipped: ${skippedFiles} files in ${Object.keys(request.skipped_counts ?? {}).length} reasons`,
+                `Show any part with show: one of ${SECTIONS.join(', ')}.`,
             ]
             if (sheet.truncated) lines.push(CUT_SHORT_LINE)
             for (const text of built.problems) lines.push(`Note: ${display(text, NOTE_MAX)}`)
@@ -346,14 +392,20 @@ export async function runProposeImport(
                 lines.push(
                     '',
                     `## ${input.show}: items ${slice.length === 0 ? 0 : from + 1} to ${from + slice.length} of ${items.length} (page ${page})`,
-                    JSON.stringify(slice, null, 1),
+                    slice.length === 0 ? 'none' : JSON.stringify(slice, null, 1),
                 )
                 structured['section'] = { name: input.show, page, items: slice }
             }
+            rememberDigest(built.digest)
             lines.push('', `To send exactly this, call again with confirm_digest "${built.digest}".`)
             return ok(structured, lines.join('\n'))
         }
 
+        if (!digestIsLive(input.confirm_digest ?? '')) {
+            return failure(
+                'Nothing was sent: that dry run is more than 30 minutes old or was made in another session. Run the dry run again and confirm the new digest.',
+            )
+        }
         if (input.confirm_digest !== built.digest) {
             return failure('Nothing was sent: the payload changed since the dry run. Run the dry run again and confirm the new digest.')
         }

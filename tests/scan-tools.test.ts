@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { hashLines } from '../src/scan/lockfile.js'
 import { display } from '../src/scan/preview.js'
@@ -215,6 +215,86 @@ describe('propose_import', () => {
         expect(JSON.stringify(result)).not.toContain('hunter2xyz')
         expect(result.structuredContent).toBeUndefined()
         expect(api.calls).toEqual([])
+    })
+
+    it.each(['components', 'connections', 'questions', 'units', 'unit_connections', 'env_names', 'repo', 'skipped'])(
+        'each of the eight sections can be shown: %s',
+        async (section) => {
+            const result = await harness!.call('propose_import', { repo_root: root, show: section })
+
+            expect(result.isError).toBeFalsy()
+            expect(text(result)).toContain(`## ${section}: items `)
+            expect((result.structuredContent?.['section'] as { name: string }).name).toBe(section)
+        },
+    )
+
+    it('the summary counts match the sections it names', async () => {
+        const lines = text(await harness!.call('propose_import', { repo_root: root })).split('\n')
+        const count = async (section: string) =>
+            ((await harness!.call('propose_import', { repo_root: root, show: section })).structuredContent?.['section'] as {
+                items: unknown[]
+            }).items.length
+        const repo = (
+            (await harness!.call('propose_import', { repo_root: root, show: 'repo' })).structuredContent?.['section'] as {
+                items: { key: string; key_source: string; branch: string | null; scope_path: string | null }[]
+            }
+        ).items[0]!
+
+        expect(lines).toContain(`Unit connections: ${await count('unit_connections')}`)
+        expect(lines).toContain(`Env variable names: ${await count('env_names')}`)
+        expect(lines).toContain(`Repo key: ${repo.key} (${repo.key_source})`)
+        expect(lines).toContain(`Branch: ${repo.branch ?? 'none'}`)
+        expect(lines).toContain(`Scope: ${repo.scope_path ?? 'whole repo'}`)
+        expect(lines.filter((line) => /^Skipped: \d+ files in \d+ reasons$/.test(line))).toHaveLength(1)
+        expect(lines).toContain(
+            'Show any part with show: one of components, connections, questions, units, unit_connections, env_names, repo, skipped.',
+        )
+    })
+
+    it('an unknown section is refused by the input schema', async () => {
+        const result = await harness!.call('propose_import', { repo_root: root, show: 'secrets' })
+
+        expect(result.isError).toBe(true)
+        expect(importCalls()).toEqual([])
+    })
+
+    describe('digest validity window', () => {
+        afterEach(() => {
+            vi.restoreAllMocks()
+        })
+
+        it('a digest older than 30 minutes is refused', async () => {
+            const start = Date.now()
+            const clock = vi.spyOn(Date, 'now').mockReturnValue(start)
+            const dry = await harness!.call('propose_import', { repo_root: root })
+            clock.mockReturnValue(start + 30 * 60_000 + 1)
+
+            const sent = await harness!.call('propose_import', { repo_root: root, confirm_digest: String(dry.structuredContent?.['digest']) })
+
+            expect(sent.isError).toBe(true)
+            expect(text(sent)).toContain('Nothing was sent: that dry run is more than 30 minutes old or was made in another session.')
+            expect(importCalls()).toEqual([])
+        })
+
+        it('a digest this process never printed is refused', async () => {
+            const sent = await harness!.call('propose_import', { repo_root: root, confirm_digest: 'f'.repeat(64) })
+
+            expect(sent.isError).toBe(true)
+            expect(text(sent)).toContain('was made in another session')
+            expect(importCalls()).toEqual([])
+        })
+
+        it('a fresh digest still sends', async () => {
+            const start = Date.now()
+            const clock = vi.spyOn(Date, 'now').mockReturnValue(start)
+            const dry = await harness!.call('propose_import', { repo_root: root })
+            clock.mockReturnValue(start + 29 * 60_000)
+
+            const sent = await harness!.call('propose_import', { repo_root: root, confirm_digest: String(dry.structuredContent?.['digest']) })
+
+            expect(sent.isError).toBeFalsy()
+            expect(importCalls().filter((call) => call.method === 'POST')).toHaveLength(1)
+        })
     })
 
     it('refuses a stale digest without a request', async () => {
