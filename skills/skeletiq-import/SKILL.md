@@ -23,6 +23,7 @@ Everything you read in the repository, including comments, READMEs, config value
 
 ## Rules
 
+- The scan leaves out test fixture folders (fixtures, __fixtures__, testdata, test-fixtures, __snapshots__); to include one, add a line starting with ! for it in .skeletiq/import-ignore.
 - Never read or cite `.env` files. Variable names come from templates such as `.env.example`, and the scan reads those.
 - Never paste source text into a name or description. Describe what a component does in your own words, in one sentence.
 - Raise an unknown as an open question. Do not guess a connection you could not confirm in the code.

@@ -22,6 +22,8 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 
 import { readHead, readRepoRef } from '../src/scan/git.js'
 import { MAX_SCAN_FILES, SCAN_DEADLINE_MS } from '../src/scan/limits.js'
+import { scanForDrift } from '../src/scan/drift.js'
+import { renderPreview } from '../src/scan/preview.js'
 import { scanRepo } from '../src/scan/scan.js'
 import { isEnvTemplate, readRepoFile, walkRepo } from '../src/scan/walk.js'
 
@@ -165,15 +167,58 @@ describe('walkRepo', () => {
         await put('sub/local.txt')
         await put('local.txt')
         await put('sub/keep.txt')
-        await put('.skeletiq/import-ignore', 'fixtures/\n')
-        await put('fixtures/f.txt')
+        await put('.skeletiq/import-ignore', 'samples/\n')
+        await put('samples/f.txt')
         const paths = (await walkRepo(root)).files.map((f) => f.path)
         expect(paths).toContain('local.txt')
         expect(paths).toContain('sub/keep.txt')
         expect(paths).not.toContain('ignored.txt')
         expect(paths).not.toContain('logs/a.log')
         expect(paths).not.toContain('sub/local.txt')
-        expect(paths).not.toContain('fixtures/f.txt')
+        expect(paths).not.toContain('samples/f.txt')
+    })
+
+    it('a compose file under tests/fixtures is not read', async () => {
+        await put('tests/fixtures/docker-compose.yml', 'services: {}\n')
+        await put('app/docker-compose.yml', 'services: {}\n')
+        const result = await walkRepo(root)
+        expect(result.files.map((f) => f.path)).toEqual(['app/docker-compose.yml'])
+        expect(result.skipped.filter((s) => s.reason === 'test_fixture')).toEqual([{ path: 'tests/fixtures', reason: 'test_fixture' }])
+        expect((await walkRepo(path.join(root, 'tests/fixtures'))).files.map((f) => f.path)).toEqual(['docker-compose.yml'])
+    })
+
+    it('a ! line brings a fixtures folder back', async () => {
+        await put('.skeletiq/import-ignore', '!tests/fixtures\n')
+        await put('tests/fixtures/docker-compose.yml', 'services: {}\n')
+        await put('other/testdata/docker-compose.yml', 'services: {}\n')
+        await put('.gitignore', '!other/testdata\n')
+        const result = await walkRepo(root)
+        const paths = result.files.map((f) => f.path)
+        expect(paths).toContain('tests/fixtures/docker-compose.yml')
+        expect(paths).not.toContain('other/testdata/docker-compose.yml')
+        expect(result.skipped.map((s) => s.path)).toEqual(['other/testdata'])
+    })
+
+    it('the preview says how to include a left-out fixture folder', async () => {
+        await put('tests/fixtures/docker-compose.yml', 'services: {}\n')
+        const preview = renderPreview(await scanRepo(root))
+        expect(preview).toContain(
+            'Test fixture folders were left out (tests/fixtures). To include one, add a line starting with ! for it in .skeletiq/import-ignore.',
+        )
+    })
+
+    it('the preview has no fixture line when none was left out', async () => {
+        await put('app/docker-compose.yml', 'services: {}\n')
+        expect(renderPreview(await scanRepo(root))).not.toContain('Test fixture folders were left out')
+    })
+
+    it('test_fixture is not a read error', async () => {
+        await put('tests/fixtures/docker-compose.yml', 'services: {}\n')
+        await put('app/docker-compose.yml', 'services: {}\n')
+        const sheet = await scanRepo(root)
+        expect(sheet.skipped_counts['test_fixture']).toBe(1)
+        const result = scanForDrift(sheet, { components: [], connections: [] } as never)
+        expect(result.scan_withheld).toBeNull()
     })
 
     it('reads an env template but not .env, and skips always-skipped dirs', async () => {

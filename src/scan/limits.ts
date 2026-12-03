@@ -19,6 +19,9 @@ export const ALWAYS_SKIPPED_DIRS: readonly string[] = [
     '.terraform',
 ]
 
+/** Folders of sample files for tests; a walk does not enter one unless `.skeletiq/import-ignore` has a `!` line for it. */
+export const TEST_FIXTURE_DIRS: readonly string[] = ['fixtures', '__fixtures__', 'testdata', 'test-fixtures', '__snapshots__']
+
 export const SECRET_FILE_PATTERNS: readonly string[] = [
     '.env',
     '.env.*',
@@ -54,6 +57,7 @@ export const SKIP_REASONS = [
     'unparseable',
     'reader_failed',
     'unrendered',
+    'test_fixture',
 ] as const
 
 export type SkipReason = (typeof SKIP_REASONS)[number]

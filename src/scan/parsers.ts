@@ -85,6 +85,14 @@ export function createIgnore(patterns: string[]): (rel: string) => boolean {
     return (rel: string) => ig.ignores(rel)
 }
 
+export function createIgnoreTest(patterns: string[]): (rel: string) => { ignored: boolean; unignored: boolean } {
+    const ig = ignoreFactory().add(patterns)
+    return (rel: string) => {
+        const { ignored, unignored } = ig.test(rel)
+        return { ignored, unignored }
+    }
+}
+
 export function parseToml(text: string): unknown {
     try {
         return tomlParse(text)

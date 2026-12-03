@@ -131,5 +131,15 @@ export function renderPreview(sheet: FactSheet): string {
         out.push(`${reason}: ${count}${paths.length > 0 ? ` (${shown}${paths.length > SKIPPED_PATHS_SHOWN ? ', ...' : ''})` : ''}`)
     }
 
+    const fixtureCount = sheet.skipped_counts['test_fixture'] ?? 0
+    if (fixtureCount > 0) {
+        const fixturePaths = sheet.skipped.filter((s) => s.reason === 'test_fixture').map((s) => display(s.path))
+        const shown = fixturePaths.slice(0, SKIPPED_PATHS_SHOWN).join(', ')
+        out.push(
+            '',
+            `Test fixture folders were left out (${shown}${fixturePaths.length > SKIPPED_PATHS_SHOWN ? ', ...' : ''}). To include one, add a line starting with ! for it in .skeletiq/import-ignore.`,
+        )
+    }
+
     return out.join('\n')
 }

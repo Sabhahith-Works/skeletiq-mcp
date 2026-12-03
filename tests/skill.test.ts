@@ -41,6 +41,11 @@ describe('the import skill', () => {
         expect(fields.description!.length).toBeGreaterThan(20)
     })
 
+    it('says test fixture folders are left out and how to include one', () => {
+        expect(skill).toContain('The scan leaves out test fixture folders')
+        expect(skill).toContain('add a line starting with ! for it in .skeletiq/import-ignore')
+    })
+
     it('names only tools the server registers', async () => {
         harness = await startHarness(fakeApi(baseRoutes()).fetch)
         const registered = new Set((await harness.listTools()).map((tool) => tool.name))

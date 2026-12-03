@@ -11,9 +11,10 @@ import {
     MAX_SCAN_FILES,
     SCAN_DEADLINE_MS,
     SECRET_FILE_PATTERNS,
+    TEST_FIXTURE_DIRS,
     type SkipReason,
 } from './limits.js'
-import { createIgnore } from './parsers.js'
+import { createIgnore, createIgnoreTest } from './parsers.js'
 import type { SkippedPath } from './types.js'
 
 export interface WalkedFile {
@@ -43,6 +44,8 @@ export interface WalkOptions {
 
 const IGNORE_FILES = ['.gitignore', '.skeletiq/import-ignore']
 const SKIPPED_DIRS = new Set(ALWAYS_SKIPPED_DIRS)
+const FIXTURE_DIRS = new Set(TEST_FIXTURE_DIRS)
+const IMPORT_IGNORE_FILE = '.skeletiq/import-ignore'
 
 const isSecretName = createIgnore([...SECRET_FILE_PATTERNS])
 
@@ -82,6 +85,8 @@ function compare(a: string, b: string): number {
 interface IgnoreLayer {
     base: string
     ignores: (rel: string) => boolean
+    /** Whether a `!` line in this directory's `.skeletiq/import-ignore` matches the path. */
+    unignores: (rel: string) => boolean
 }
 
 const ABSENT_CODES = new Set(['ENOENT', 'ENOTDIR'])
@@ -92,18 +97,28 @@ async function loadIgnoreLayer(
     dirRel: string,
 ): Promise<{ layer: IgnoreLayer | null; failure: string | null }> {
     const patterns: string[] = []
+    const importPatterns: string[] = []
     for (const file of IGNORE_FILES) {
         try {
             const target = path.join(realRoot, dirRel, file)
             const info = await lstat(target)
             if (!info.isFile() || info.size > MAX_SCAN_FILE_BYTES) continue
-            patterns.push(...(await readFile(target, 'utf8')).split(/\r?\n/))
+            const lines = (await readFile(target, 'utf8')).split(/\r?\n/)
+            patterns.push(...lines)
+            if (file === IMPORT_IGNORE_FILE) importPatterns.push(...lines)
         } catch (error) {
             const code = codeOf(error)
             if (!ABSENT_CODES.has(code)) return { layer: null, failure: code }
         }
     }
-    return { layer: patterns.length === 0 ? null : { base: dirRel, ignores: createIgnore(patterns) }, failure: null }
+    if (patterns.length === 0) return { layer: null, failure: null }
+    const test = createIgnoreTest(importPatterns)
+    const layer: IgnoreLayer = {
+        base: dirRel,
+        ignores: createIgnore(patterns),
+        unignores: (rel) => test(rel).unignored,
+    }
+    return { layer, failure: null }
 }
 
 function isIgnored(layers: IgnoreLayer[], rel: string, isDir: boolean): boolean {
@@ -111,6 +126,14 @@ function isIgnored(layers: IgnoreLayer[], rel: string, isDir: boolean): boolean 
         const within = layer.base === '' ? rel : rel.slice(layer.base.length + 1)
         if (within === '') continue
         if (layer.ignores(isDir ? `${within}/` : within)) return true
+    }
+    return false
+}
+
+function isUnignored(layers: IgnoreLayer[], rel: string): boolean {
+    for (const layer of layers) {
+        const within = layer.base === '' ? rel : rel.slice(layer.base.length + 1)
+        if (within !== '' && layer.unignores(`${within}/`)) return true
     }
     return false
 }
@@ -195,6 +218,10 @@ export async function walkRepo(root: string, options: WalkOptions = {}): Promise
             }
             if (entry.isDirectory()) {
                 if (SKIPPED_DIRS.has(entry.name) || isIgnored(layers, rel, true)) continue
+                if (FIXTURE_DIRS.has(entry.name) && !isUnignored(layers, rel)) {
+                    dropped('test_fixture', rel)
+                    continue
+                }
                 if (dir.depth + 1 > MAX_SCAN_DEPTH) {
                     dropped('too_deep', rel)
                     continue
