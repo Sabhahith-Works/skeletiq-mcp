@@ -6,29 +6,46 @@
  * - `SKELETIQ_GROUND_TRUTH`: the folder holding `repos.json` and `labels/<name>.json`.
  * - `SKELETIQ_GROUND_TRUTH_REPOS`: the folder holding one clone per repo name.
  *
- * Per repo it measures: `wrong_declared`, `component_recall`, `third_party` (found and missed),
- * `citations_failing`, `signals_without_state`, `identical_twice` and `connection_recall`. The first
- * five bars must hold; `third_party` and `connection_recall` are only reported. A missed component named
- * in `ACCEPTED_MISSES` is left out of `component_recall` and listed under `accepted_misses`. It prints one
- * table and writes it to `last-run.json` in the clones folder.
+ * Two more are optional:
+ *
+ * - `SKELETIQ_GROUND_TRUTH_PAYLOADS`: a folder of saved import requests. A repo with `<name>.json` there
+ *   is scored from that request's components and connections, not from a scan, and its row says `agent`.
+ *   A `.json` file there that is named after no listed repo stops the run.
+ * - `SKELETIQ_GROUND_TRUTH_ENFORCE=1`: also assert the four bars below.
+ *
+ * Every repo must have no wrong declared unit; a scanned one must also have no failing citation and no
+ * signal without a state, and must scan to the same result twice. Over all repos there are four bars:
+ *
+ * - components: each repo finds `MIN_COMPONENT_RECALL` of its labelled components;
+ * - connections: recall averages `MIN_CONNECTION_RECALL_MEAN` over the repos whose label holds a
+ *   connection, and is above zero in each of them;
+ * - third_party: all repos together find `MIN_THIRD_PARTY_RECALL` of the labelled providers;
+ * - kinds: no component is found under another kind than its label's.
+ *
+ * Misses named in the `ACCEPTED_*` lists are left out of their bar and still listed. It prints one table
+ * and a `bars:` line, and writes everything to `last-run.json` in the clones folder.
  */
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { afterAll, describe, expect, it } from 'vitest'
 
 import { checkCitation } from '../src/scan/anchor.js'
-import { normalizeName } from '../src/scan/keys.js'
 import { buildProposal, canonicalJson } from '../src/scan/proposal.js'
 import { scanRepo } from '../src/scan/scan.js'
-import { UNIT_KINDS, type FactSheet, type LineRef, type UnitKind } from '../src/scan/types.js'
+import { UNIT_KINDS, type FactSheet, type LineRef } from '../src/scan/types.js'
+import { BARS, barsLine, computeBars, connectionMeanText, parsePayload, payloadDesign, scoreDesign, sheetDesign, unmatchedPayloads, type Accepted, type BarLimits, type Bars, type Label, type Score } from './ground-truth-score.js'
 
 const LABELS = process.env['SKELETIQ_GROUND_TRUTH'] ?? ''
 const CLONES = process.env['SKELETIQ_GROUND_TRUTH_REPOS'] ?? ''
+const PAYLOADS = process.env['SKELETIQ_GROUND_TRUTH_PAYLOADS'] ?? ''
+const ENFORCE = process.env['SKELETIQ_GROUND_TRUTH_ENFORCE'] === '1'
 const ENABLED = LABELS !== '' && CLONES !== ''
 
 const MIN_COMPONENT_RECALL = 0.9
+const MIN_CONNECTION_RECALL_MEAN = 0.6
+const MIN_THIRD_PARTY_RECALL = 0.7
 const REPO_TIMEOUT_MS = 300_000
 
 /**
@@ -40,48 +57,50 @@ const ACCEPTED_MISSES: Readonly<Record<string, readonly string[]>> = {
     'microsecend-georgwittberger_apache-spring-boot-microservice-example': ['apache-server'],
 }
 
-interface Label {
-    repo: string
-    components: { name: string; kind: string }[]
-    third_party: { name: string }[]
-    connections: { from: string; to: string }[]
+/**
+ * Repos whose connection recall is left out of the connections bar, with the reason. The table still
+ * shows their recall.
+ */
+const ACCEPTED_CONNECTION_ROWS: Readonly<Record<string, string>> = {}
+
+/** Labelled providers the scan is not expected to find, by repo. Each entry needs a comment with the reason. */
+const ACCEPTED_THIRD_PARTY: Readonly<Record<string, readonly string[]>> = {}
+
+/** Components whose scanned kind may differ from the label's, by repo. Each entry needs a comment with the reason. */
+const ACCEPTED_KIND_MISMATCH: Readonly<Record<string, readonly string[]>> = {}
+
+const LIMITS: BarLimits = {
+    component_recall: MIN_COMPONENT_RECALL,
+    connection_recall_mean: MIN_CONNECTION_RECALL_MEAN,
+    third_party_recall: MIN_THIRD_PARTY_RECALL,
+    accepted_connection_rows: ACCEPTED_CONNECTION_ROWS,
 }
 
 interface Row {
     repo: string
+    /** `agent`: scored from a saved request. */
+    scored_from: 'scan' | 'agent'
     error: string | null
-    wrong_declared: number | null
-    wrong_declared_names: string[]
-    component_recall: number | null
-    components_missed: string[]
-    components_accepted: string[]
-    kind_mismatches: string[]
-    third_party_found: number | null
-    third_party_missed: string[]
+    score: Score | null
+    /** The next three are measured on a scan only. */
     citations_failing: number | null
     signals_without_state: number | null
     identical_twice: boolean | null
-    connection_recall: number | null
 }
 
 const rows: Row[] = []
 
+const payloadFile = (repo: string): string => path.join(PAYLOADS, `${repo}.json`)
+
 function emptyRow(repo: string): Row {
     return {
         repo,
+        scored_from: PAYLOADS !== '' && existsSync(payloadFile(repo)) ? 'agent' : 'scan',
         error: null,
-        wrong_declared: null,
-        wrong_declared_names: [],
-        component_recall: null,
-        components_missed: [],
-        components_accepted: [],
-        kind_mismatches: [],
-        third_party_found: null,
-        third_party_missed: [],
+        score: null,
         citations_failing: null,
         signals_without_state: null,
         identical_twice: null,
-        connection_recall: null,
     }
 }
 
@@ -91,6 +110,9 @@ function readJson<T>(file: string): T {
 
 function repoNames(): string[] {
     if (!ENABLED) return []
+    if (PAYLOADS !== '' && statSync(PAYLOADS, { throwIfNoEntry: false })?.isDirectory() !== true) {
+        throw new Error(`payloads folder ${PAYLOADS} does not exist (SKELETIQ_GROUND_TRUTH_PAYLOADS must be an absolute path to a folder)`)
+    }
     const reposFile = path.join(LABELS, 'repos.json')
     let listed: { repos: { name: string }[] }
     try {
@@ -98,10 +120,13 @@ function repoNames(): string[] {
     } catch (error) {
         throw new Error(`cannot read ${reposFile} (SKELETIQ_GROUND_TRUTH must point to the labels folder): ${error instanceof Error ? error.message : String(error)}`)
     }
-    return listed.repos.map((repo) => repo.name)
+    const names = listed.repos.map((repo) => repo.name)
+    const unmatched = PAYLOADS === '' ? [] : unmatchedPayloads(readdirSync(PAYLOADS), names)
+    if (unmatched.length > 0) {
+        throw new Error(`payload files in ${PAYLOADS} that match no repo in ${reposFile}: ${unmatched.join(', ')} (each must be called <repo name>.json)`)
+    }
+    return names
 }
-
-const isThirdParty = (unit: { key: string; kind: UnitKind }): boolean => unit.key.startsWith('third-party:') || unit.kind === 'external'
 
 async function countFailingCitations(root: string, sheet: FactSheet): Promise<number> {
     const names = new Map(sheet.units.map((unit) => [unit.key, unit.name]))
@@ -129,39 +154,25 @@ async function countFailingCitations(root: string, sheet: FactSheet): Promise<nu
 async function measure(repo: string, row: Row): Promise<void> {
     const labelFile = path.join(LABELS, 'labels', `${repo}.json`)
     if (!existsSync(labelFile)) throw new Error(`no label for ${repo}: add labels/${repo}.json (see README) or remove it from repos.json`)
-    const root = path.join(CLONES, repo)
-    if (!existsSync(root)) throw new Error(`no clone for ${repo}: run fetch.sh`)
     const label = readJson<Label>(labelFile)
+    const accepted: Accepted = {
+        components: ACCEPTED_MISSES[repo] ?? [],
+        third_party: ACCEPTED_THIRD_PARTY[repo] ?? [],
+        kinds: ACCEPTED_KIND_MISMATCH[repo] ?? [],
+    }
+
+    if (row.scored_from === 'agent') {
+        const file = payloadFile(repo)
+        const request = parsePayload(readFileSync(file, 'utf8'), file)
+        row.score = scoreDesign(label, payloadDesign(request, label), accepted)
+        return
+    }
+
+    const root = path.join(CLONES, repo)
+    if (!existsSync(root)) throw new Error(`clone missing: run fetch.sh (no folder ${root})`)
 
     const sheet = await scanRepo(root)
     const again = await scanRepo(root)
-
-    const labelled = new Set([...label.components.map((c) => normalizeName(c.name)), ...label.third_party.map((t) => normalizeName(t.name))])
-
-    const wrong = sheet.units.filter((unit) => unit.state === 'declared' && !labelled.has(normalizeName(unit.name)))
-    row.wrong_declared = wrong.length
-    row.wrong_declared_names = wrong.map((unit) => unit.name)
-
-    const byName = new Map<string, UnitKind[]>()
-    for (const unit of sheet.units) byName.set(normalizeName(unit.name), [...(byName.get(normalizeName(unit.name)) ?? []), unit.kind])
-    const accepted = new Set((ACCEPTED_MISSES[repo] ?? []).map(normalizeName))
-    let found = 0
-    for (const component of label.components) {
-        const kinds = byName.get(normalizeName(component.name))
-        if (kinds === undefined) {
-            if (accepted.has(normalizeName(component.name))) row.components_accepted.push(component.name)
-            else row.components_missed.push(component.name)
-            continue
-        }
-        found += 1
-        if (!kinds.includes(component.kind as UnitKind)) row.kind_mismatches.push(`${component.name}: labelled ${component.kind}, scanned ${kinds.join('/')}`)
-    }
-    const counted = label.components.length - row.components_accepted.length
-    row.component_recall = counted === 0 ? 1 : found / counted
-
-    const thirdNames = new Set(sheet.units.filter(isThirdParty).map((unit) => normalizeName(unit.name)))
-    row.third_party_missed = label.third_party.filter((t) => !thirdNames.has(normalizeName(t.name))).map((t) => t.name)
-    row.third_party_found = label.third_party.length - row.third_party_missed.length
 
     row.citations_failing = await countFailingCitations(root, sheet)
 
@@ -169,35 +180,76 @@ async function measure(repo: string, row: Row): Promise<void> {
     const stated = new Set<string>()
     for (const connection of built.request.connections ?? []) if (connection.signal_key) stated.add(connection.signal_key)
     for (const question of built.request.open_questions ?? []) if (question.signal_key) stated.add(question.signal_key)
+    // A signal that a declared connection already covers is closed against that connection's key.
+    const declared = new Set(sheet.connections.map((connection) => connection.key))
+    for (const [key, resolution] of Object.entries(built.lock.resolutions)) {
+        if (resolution.kind === 'connection' && typeof resolution['connection_key'] === 'string' && declared.has(resolution['connection_key'])) stated.add(key)
+    }
     row.signals_without_state = sheet.signals.filter((signal) => !stated.has(signal.key)).length
 
     row.identical_twice = canonicalJson(sheet) === canonicalJson(again)
+    row.score = scoreDesign(label, sheetDesign(sheet), accepted)
+}
 
-    const unitNames = new Map(sheet.units.map((unit) => [unit.key, normalizeName(unit.name)]))
-    const scanned = new Set(sheet.connections.map((c) => `${unitNames.get(c.source) ?? ''}>${unitNames.get(c.target) ?? ''}`))
-    const hit = label.connections.filter((c) => scanned.has(`${normalizeName(c.from)}>${normalizeName(c.to)}`)).length
-    row.connection_recall = label.connections.length === 0 ? 1 : hit / label.connections.length
+function noteOf(row: Row): string {
+    if (row.error !== null) return row.error
+    const notes: string[] = []
+    const reason = ACCEPTED_CONNECTION_ROWS[row.repo]
+    if (reason !== undefined) notes.push(`connections accepted: ${reason}`)
+    const accepted = [...(row.score?.third_party_accepted ?? []), ...(row.score?.kind_mismatches_accepted ?? [])]
+    if (accepted.length > 0) notes.push(`accepted: ${accepted.join('; ')}`)
+    return notes.join('; ')
 }
 
 function table(all: Row[]): string {
-    const pct = (n: number | null): string => (n === null ? '-' : n.toFixed(2))
-    const num = (n: number | null): string => (n === null ? '-' : String(n))
-    const head = ['repo', 'wrong_declared', 'component_recall', 'accepted_misses', 'third_party', 'citations_failing', 'signals_without_state', 'identical_twice', 'connection_recall', 'note']
+    const show = <T>(value: T | null | undefined, text: (value: T) => string = String): string => (value === null || value === undefined ? '-' : text(value))
+    const pct = (n: number): string => n.toFixed(2)
+    const head = [
+        'repo',
+        'scored_from',
+        'wrong_declared',
+        'component_recall',
+        'accepted_misses',
+        'connection_recall',
+        'above_zero',
+        'third_party',
+        'kind_mismatches',
+        'citations_failing',
+        'signals_without_state',
+        'identical_twice',
+        'note',
+    ]
     const lines = all.map((r) => [
         r.repo,
-        num(r.wrong_declared),
-        pct(r.component_recall),
-        r.components_accepted.join(', '),
-        r.third_party_found === null ? '-' : `${r.third_party_found} found/${r.third_party_missed.length} missed`,
-        num(r.citations_failing),
-        num(r.signals_without_state),
-        r.identical_twice === null ? '-' : String(r.identical_twice),
-        pct(r.connection_recall),
-        r.error ?? (r.kind_mismatches.length > 0 ? `${r.kind_mismatches.length} kind mismatch` : ''),
+        r.scored_from,
+        show(r.score?.wrong_declared),
+        show(r.score?.component_recall, pct),
+        r.score?.components_accepted.join(', ') ?? '',
+        show(r.score?.connection_recall, pct),
+        show(r.score?.connection_above_zero, (above) => (above ? 'yes' : 'no')),
+        show(r.score, (score) => `${score.third_party_found} found/${score.third_party_missed.length} missed`),
+        show(r.score?.kind_mismatches.length),
+        show(r.citations_failing),
+        show(r.signals_without_state),
+        show(r.identical_twice),
+        noteOf(r),
     ])
     const grid = [head, ...lines]
     const widths = head.map((_, i) => Math.max(...grid.map((line) => (line[i] ?? '').length)))
-    return grid.map((line) => line.map((cell, i) => cell.padEnd(widths[i] ?? 0)).join('  ')).join('\n')
+    return grid.map((line) => line.map((cell, i) => cell.padEnd(widths[i] ?? 0)).join('  ').trimEnd()).join('\n')
+}
+
+/** What the bars were computed from, over every row: the line above `bars:`. */
+function overallLine(all: Row[], bars: Bars): string {
+    const scores = all.flatMap((row) => (row.score === null ? [] : [row.score]))
+    const sum = (count: (score: Score) => number): number => scores.reduce((total, score) => total + count(score), 0)
+    return [
+        `overall: ${all.length} rows (${all.filter((row) => row.scored_from === 'agent').length} agent)`,
+        connectionMeanText(bars),
+        `${Object.keys(ACCEPTED_CONNECTION_ROWS).length} rows accepted`,
+        `third_party ${sum((score) => score.third_party_found)} found/${sum((score) => score.third_party_missed.length)} missed/${sum((score) => score.third_party_accepted.length)} accepted`,
+        `kind mismatches ${bars.kind_mismatches} unexplained/${sum((score) => score.kind_mismatches_accepted.length)} accepted`,
+    ].join(', ')
 }
 
 if (!ENABLED) {
@@ -210,9 +262,10 @@ if (!ENABLED) {
     describe('ground truth', () => {
         afterAll(() => {
             rows.sort((a, b) => a.repo.localeCompare(b.repo))
-            process.stdout.write(`\n${table(rows)}\n`)
+            const bars = computeBars(rows, LIMITS)
+            process.stdout.write(`\n${table(rows)}\n\n${overallLine(rows, bars)}\n${barsLine(bars)}\n`)
             if (!existsSync(CLONES)) throw new Error(`clones folder ${CLONES} does not exist (SKELETIQ_GROUND_TRUTH_REPOS)`)
-            writeFileSync(path.join(CLONES, 'last-run.json'), `${JSON.stringify({ kinds: UNIT_KINDS, min_component_recall: MIN_COMPONENT_RECALL, rows }, null, 2)}\n`)
+            writeFileSync(path.join(CLONES, 'last-run.json'), `${JSON.stringify({ kinds: UNIT_KINDS, enforced: ENFORCE, limits: LIMITS, summary: barsLine(bars), bars, rows }, null, 2)}\n`)
         })
 
         it.each(repoNames())('%s meets the targets', async (repo) => {
@@ -224,11 +277,18 @@ if (!ENABLED) {
                 row.error = error instanceof Error ? error.message : String(error)
                 throw error
             }
-            expect(row.wrong_declared, `declared units with no label entry: ${row.wrong_declared_names.join(', ')}`).toBe(0)
-            expect(row.component_recall, `missed: ${row.components_missed.join(', ')}`).toBeGreaterThanOrEqual(MIN_COMPONENT_RECALL)
+            expect(row.score?.wrong_declared, `declared units with no label entry: ${row.score?.wrong_declared_names.join(', ')}`).toBe(0)
+            if (row.scored_from === 'agent') return
             expect(row.citations_failing).toBe(0)
             expect(row.signals_without_state).toBe(0)
             expect(row.identical_twice).toBe(true)
         }, REPO_TIMEOUT_MS)
+
+        if (ENFORCE) {
+            it.each(BARS)('the %s bar holds over every repo', (bar) => {
+                const report = computeBars(rows, LIMITS)[bar]
+                expect(report.result, `${bar}:\n${report.failing.join('\n')}`).not.toBe('fail')
+            })
+        }
     })
 }
