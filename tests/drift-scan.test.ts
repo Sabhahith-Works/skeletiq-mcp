@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { scanForDrift, type DriftDesign } from '../src/scan/drift.js'
 import { hashLines } from '../src/scan/lockfile.js'
 import type { FactSheet } from '../src/scan/types.js'
 import { PROJECT_ID, baseRoutes, designRoutes, driftRoute, fakeApi, startHarness, type FakeApi, type Harness, type ToolCallResult } from './harness.js'
@@ -588,5 +589,77 @@ describe('re-scan answer when the scan was cut short', () => {
 
         expect(text(result)).toContain('because the scan was cut short.')
         expect(text(result)).toContain('To scan everything, list folders to leave out in .skeletiq/import-ignore, then scan again.')
+    })
+})
+
+describe('scanForDrift with parts from several repos', () => {
+    const other = 'other/repo'
+    const part = (id: string, name: string, keys?: string[], lifecycle?: string) => ({
+        id,
+        name,
+        ...(keys ? { scan_keys: keys } : {}),
+        ...(lifecycle ? { lifecycle } : {}),
+    })
+    const key = (name: string) => ownKey(name)
+    const edges = (...pairs: [string, string][]) => pairs.map(([source, target]) => ({ source, target }))
+
+    function ownParts() {
+        return [part('c-api', 'api', [key('api')]), part('c-db', 'db', [key('db')]), part('c-web', 'web', [key('web')])]
+    }
+
+    it('an unchanged repo in a three-repo design reports no extra connection', () => {
+        const design: DriftDesign = {
+            components: [...ownParts(), part('f-api', 'API', [`${other}#service:api`]), part('f-web', 'Web', [`${other}#service:web`])],
+            connections: edges(['c-api', 'c-db'], ['c-web', 'c-api'], ['f-web', 'f-api']),
+        }
+        const result = scanForDrift(sheet, design)
+
+        expect(result.extra_connections).toEqual([])
+        expect(result.extra_components).toEqual([])
+    })
+
+    it('a part from another repo is not matched by name', () => {
+        const design: DriftDesign = {
+            components: [part('f-api', 'API', [`${other}#service:api`]), part('f-web', 'Web', [`${other}#service:web`], 'existing')],
+            connections: [],
+        }
+        const result = scanForDrift(sheet, design)
+
+        expect(result.scan_found).toEqual([])
+        expect(result.scan_missing).toEqual([])
+        expect(result.extra_components.map((extra) => extra.name)).toContain('api')
+    })
+
+    it('a hand-drawn part with no scan key is still matched by name', () => {
+        const result = scanForDrift(sheet, { components: [part('c-api', 'API')], connections: [] })
+
+        expect(result.scan_found).toEqual(['c-api'])
+        expect(result.extra_components.map((extra) => extra.name)).not.toContain('api')
+    })
+
+    it('a part whose own scan key is gone is still matched by name', () => {
+        const result = scanForDrift(sheet, { components: [part('c-api', 'api', [`${sheet.repo.key}#service:renamed`])], connections: [] })
+
+        expect(result.scan_found).toEqual(['c-api'])
+    })
+
+    it('two parts matched to one unit: a connection either holds is not extra', () => {
+        const components = [part('c-api', 'api', [key('api')]), part('c-api2', 'api'), part('c-db', 'db', [key('db')])]
+        for (const source of ['c-api', 'c-api2']) {
+            const result = scanForDrift(sheet, { components, connections: edges([source, 'c-db']) })
+
+            expect(result.extra_connections).toEqual([])
+        }
+    })
+
+    it('a connection is named after the key-matched part before a name-matched one', () => {
+        const design: DriftDesign = {
+            components: [part('c-hand', 'api'), part('c-gate', 'Gateway', [key('api')]), part('c-db', 'db', [key('db')])],
+            connections: [],
+        }
+        const result = scanForDrift(sheet, design)
+
+        expect(result.extra_connections).toHaveLength(1)
+        expect(result.extra_connections[0]).toMatchObject({ source: 'Gateway', target: 'db' })
     })
 })

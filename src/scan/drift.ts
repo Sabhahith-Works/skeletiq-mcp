@@ -108,7 +108,8 @@ export function scanForDrift(sheet: FactSheet, design: DriftDesign): ScanDriftRe
         const keys = component.scan_keys ?? []
         const byScanKey = keys.map((key) => byKey.get(key)).find((unit) => unit !== undefined)
         const name = normalizeName(component.name)
-        const unit = byScanKey ?? (name === '' ? undefined : byName.get(name))
+        const otherRepoOnly = keys.length > 0 && !keys.some((key) => key.startsWith(prefix))
+        const unit = byScanKey ?? (name === '' || otherRepoOnly ? undefined : byName.get(name))
         if (unit !== undefined) unitOf.set(component.id, unit)
     }
     const matchedUnits = new Set<string>([...unitOf.values()].map((unit) => unit.key))
@@ -136,8 +137,22 @@ export function scanForDrift(sheet: FactSheet, design: DriftDesign): ScanDriftRe
         const target = endpointOf(edge.target)
         if (source !== undefined && target !== undefined) designEdges.add(`${source}\u0000${target}`)
     }
-    const componentIdOfUnit = new Map<string, string>()
-    for (const [id, unit] of unitOf) componentIdOfUnit.set(unit.key, id)
+    const componentIdsOfUnit = new Map<string, string[]>()
+    const addId = (unit: ScanUnit, id: string) => {
+        const ids = componentIdsOfUnit.get(unit.key) ?? []
+        ids.push(id)
+        componentIdsOfUnit.set(unit.key, ids)
+    }
+    const matchedByKey = (component: DriftDesignComponent) =>
+        (component.scan_keys ?? []).some((key) => byKey.has(key))
+    for (const component of design.components) {
+        const unit = unitOf.get(component.id)
+        if (unit !== undefined && matchedByKey(component)) addId(unit, component.id)
+    }
+    for (const component of design.components) {
+        const unit = unitOf.get(component.id)
+        if (unit !== undefined && !matchedByKey(component)) addId(unit, component.id)
+    }
     const unitsByKey = new Map(sheet.units.map((unit) => [unit.key, unit]))
 
     const extraConnections: ScanExtraConnection[] = []
@@ -146,9 +161,11 @@ export function scanForDrift(sheet: FactSheet, design: DriftDesign): ScanDriftRe
         const from = unitsByKey.get(connection.source)
         const to = unitsByKey.get(connection.target)
         if (from === undefined || to === undefined) continue
-        const fromId = componentIdOfUnit.get(from.key)
-        const toId = componentIdOfUnit.get(to.key)
-        if (fromId !== undefined && toId !== undefined && designEdges.has(`${fromId}\u0000${toId}`)) continue
+        const fromIds = componentIdsOfUnit.get(from.key) ?? []
+        const toIds = componentIdsOfUnit.get(to.key) ?? []
+        if (fromIds.some((fromId) => toIds.some((toId) => designEdges.has(`${fromId}\u0000${toId}`)))) continue
+        const fromId = fromIds[0]
+        const toId = toIds[0]
         const named = (unit: ScanUnit, id: string | undefined): string | null => {
             if (id !== undefined) return clip(componentById.get(id)?.name ?? unit.name, EXTRA_TEXT_MAX)
             return extraUnitNames.has(unit.key) ? clip(unit.name, EXTRA_TEXT_MAX) : null
