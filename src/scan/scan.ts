@@ -406,9 +406,12 @@ export async function scanWith(root: string, options: ScanOptions, readers: Name
     const seen = new Set<string>()
     const skippedList: SkippedPath[] = []
     for (const entry of skipped) {
-        const id = `${entry.path}\0${entry.reason}`
-        if (seen.has(id)) continue
-        seen.add(id)
+        // One entry per secret-named file, names withheld, so the path cannot tell them apart.
+        if (entry.reason !== 'secret_file') {
+            const id = `${entry.path}\0${entry.reason}`
+            if (seen.has(id)) continue
+            seen.add(id)
+        }
         skippedList.push({ path: entry.path, reason: entry.reason })
     }
     skippedList.sort((a, b) => compare(a.path, b.path) || compare(a.reason, b.reason))

@@ -17,7 +17,7 @@ import type { DesignResolver } from '../lib/resolve.js'
 import { failure, guard, ok, type ToolResult } from '../lib/result.js'
 import { ImportProposalFiledSchema, ImportProposalStatusSchema } from '../wire/schemas.js'
 import { citedPaths, readLockfile, writeLockfile, type LockEntry, type Lockfile } from './lockfile.js'
-import { DATA_NOTICE, display, renderPreview } from './preview.js'
+import { DATA_NOTICE, display, renderPreview, renderSection, type SectionName } from './preview.js'
 import {
     buildProposal,
     capProblems,
@@ -115,7 +115,7 @@ function isResult(value: unknown): value is ToolResult {
     return typeof value === 'object' && value !== null && 'content' in value
 }
 
-export async function runScanRepo(input: ScanInput): Promise<ToolResult> {
+export async function runScanRepo(input: ScanInput & { section?: SectionName | undefined; page?: number | undefined }): Promise<ToolResult> {
     return guard(async () => {
         const opened = await openRepo(input)
         if (isResult(opened)) return opened
@@ -128,7 +128,7 @@ export async function runScanRepo(input: ScanInput): Promise<ToolResult> {
                 truncated: sheet.truncated,
                 skipped_counts: sheet.skipped_counts,
             },
-            renderPreview(sheet),
+            input.section === undefined ? renderPreview(sheet) : renderSection(sheet, input.section, input.page ?? 1),
         )
     })
 }
@@ -466,6 +466,11 @@ export async function runProposeImport(
         }
         if (note !== null) lines.push(`Note: ${note}.`)
         if (lockNote !== null) lines.push(lockNote)
+        else {
+            lines.push(
+                'Saved your grouping to .skeletiq/scan.lock.json. Commit it to share the grouping with your team, or add .skeletiq/ to .gitignore to keep it on this machine.',
+            )
+        }
         return ok(
             {
                 id: filed.id,

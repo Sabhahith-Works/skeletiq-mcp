@@ -69,6 +69,57 @@ describe('scan_repo', () => {
     })
 })
 
+describe('scan_repo sections and skipped counts', () => {
+    it('scan_repo pages a section past 50 rows', async () => {
+        const services = Array.from({ length: 60 }, (_, n) => `  svc${String(n).padStart(2, '0')}:\n    image: nginx\n`).join('')
+        await writeFile(path.join(root, 'docker-compose.many.yml'), `services:\n${services}`)
+
+        const first = await harness!.call('scan_repo', { repo_root: root, section: 'units' })
+        const second = await harness!.call('scan_repo', { repo_root: root, section: 'units', page: 2 })
+        const rows = (result: ToolCallResult) => text(result).split('\n').filter((line) => !line.startsWith('#') && line.includes(' | '))
+
+        expect(rows(first)).toHaveLength(50)
+        expect(text(first)).toContain('Call scan_repo with section: units and page: 2 to see them.')
+        const units = first.structuredContent?.['units'] as number
+        expect(rows(second)).toHaveLength(units - 50)
+        const bare = await harness!.call('scan_repo', { repo_root: root })
+        expect(text(bare)).toContain(`... and ${units - 50} more. Call scan_repo with section: units and page: 2 to see them.`)
+        expect(rows(second).some((line) => rows(first).includes(line))).toBe(false)
+    })
+
+    it('a page past the end prints none', async () => {
+        const result = await harness!.call('scan_repo', { repo_root: root, section: 'units', page: 9 })
+        expect(result.isError).toBeFalsy()
+        expect(text(result).split('\n')).toContain('none')
+    })
+
+    it('three secret-named files count as three', async () => {
+        const clean = await harness!.call('scan_repo', { repo_root: root })
+        expect(clean.structuredContent?.['skipped_counts']).not.toHaveProperty('secret_file')
+
+        for (const name of ['.env.production', 'server.pem', 'prod.tfvars']) await writeFile(path.join(root, name), 'x=1\n')
+        const result = await harness!.call('scan_repo', { repo_root: root })
+        const counts = result.structuredContent?.['skipped_counts'] as Record<string, number>
+
+        expect(counts['secret_file']).toBe(3)
+        expect(text(result)).toContain('secret_file: 3')
+        for (const name of ['.env.production', 'server.pem', 'prod.tfvars']) expect(text(result)).not.toContain(name)
+
+        const section = await harness!.call('scan_repo', { repo_root: root, section: 'skipped' })
+        expect(text(section)).toContain('secret_file: 3 (names are not listed)')
+    })
+
+    it('a send that wrote the lockfile says where and what to do with it', async () => {
+        const dry = await harness!.call('propose_import', { repo_root: root })
+        const sent = await harness!.call('propose_import', { repo_root: root, confirm_digest: String(dry.structuredContent?.['digest']) })
+
+        expect(sent.isError).toBeFalsy()
+        expect(text(sent)).toContain(
+            'Saved your grouping to .skeletiq/scan.lock.json. Commit it to share the grouping with your team, or add .skeletiq/ to .gitignore to keep it on this machine.',
+        )
+    })
+})
+
 describe('repository text in the output', () => {
     it('a unit name holding a newline and a heading prints on one line', async () => {
         await writeFile(

@@ -45,12 +45,81 @@ function cite(ref: LineRef | undefined): string {
     return ref.start_line === ref.end_line ? `${path}:${ref.start_line}` : `${path}:${ref.start_line}-${ref.end_line}`
 }
 
-function section(title: string, rows: string[]): string[] {
+function section(title: string, rows: string[], name: SectionName): string[] {
     const lines = [`## ${title} (${rows.length})`]
     if (rows.length === 0) return [...lines, 'none']
     lines.push(...rows.slice(0, TABLE_ROWS))
-    if (rows.length > TABLE_ROWS) lines.push(`... and ${rows.length - TABLE_ROWS} more`)
+    if (rows.length > TABLE_ROWS) {
+        lines.push(`... and ${rows.length - TABLE_ROWS} more. Call scan_repo with section: ${name} and page: 2 to see them.`)
+    }
     return lines
+}
+
+export const SECTION_NAMES = ['units', 'connections', 'signals', 'api_specs', 'skipped'] as const
+export type SectionName = (typeof SECTION_NAMES)[number]
+
+const SECRET_REASON = 'secret_file'
+
+interface SectionRows {
+    title: string
+    rows: string[]
+}
+
+function sectionRows(sheet: FactSheet, name: SectionName): SectionRows {
+    switch (name) {
+        case 'units': {
+            const rows: string[] = []
+            for (const kind of UNIT_KINDS) {
+                for (const unit of sheet.units.filter((u) => u.kind === kind)) {
+                    rows.push(
+                        `${kind} | ${display(unit.name)} | ${display(unit.technology)} | ${unit.state} | ${unit.identity} | ${cite(unit.evidence[0])} | ${display(unit.key)}`,
+                    )
+                }
+            }
+            return { title: 'Units (kind | name | technology | state | identity | first citation | key)', rows }
+        }
+        case 'connections':
+            return {
+                title: 'Declared connections (source -> target | citation)',
+                rows: sheet.connections.map(
+                    (c) => `${display(c.source)} -> ${display(c.target)}${c.protocol ? ` [${display(c.protocol)}]` : ''} | ${cite(c.evidence[0])}`,
+                ),
+            }
+        case 'api_specs':
+            return {
+                title: 'API specs (path | title | version | paths | unit)',
+                rows: sheet.api_specs.map(
+                    (spec) =>
+                        `${display(spec.path)} | ${display(spec.title)} | ${display(spec.version)} | ${spec.path_count} | ${spec.unit_key === null ? 'no unit' : display(spec.unit_key)}`,
+                ),
+            }
+        case 'signals':
+            return {
+                title: 'Worklist: signals still to resolve (key | from | kind | hint | citation)',
+                rows: sheet.signals.map((s) => `${display(s.key)} | ${display(s.from)} | ${s.kind} | ${display(s.hint)} | ${cite(s.evidence[0])}`),
+            }
+        case 'skipped': {
+            const rows = sheet.skipped.filter((s) => s.path !== '').map((s) => `${s.reason} | ${display(s.path)}`)
+            const secret = sheet.skipped_counts[SECRET_REASON] ?? 0
+            if (secret > 0) rows.push(`${SECRET_REASON}: ${secret} (names are not listed)`)
+            return { title: 'Skipped (reason | path)', rows }
+        }
+    }
+}
+
+/** One section's rows, 50 to a page. A page past the end prints none. */
+export function renderSection(sheet: FactSheet, name: SectionName, page: number): string {
+    const { title, rows } = sectionRows(sheet, name)
+    const n = Math.max(1, Math.floor(page))
+    const from = (n - 1) * TABLE_ROWS
+    const slice = rows.slice(from, from + TABLE_ROWS)
+    const lines = [DATA_NOTICE, `## ${title}: ${rows.length} rows, page ${n}`]
+    if (slice.length === 0) lines.push('none')
+    else lines.push(...slice)
+    if (from + TABLE_ROWS < rows.length) {
+        lines.push(`... and ${rows.length - from - TABLE_ROWS} more. Call scan_repo with section: ${name} and page: ${n + 1} to see them.`)
+    }
+    return lines.join('\n')
 }
 
 export function renderPreview(sheet: FactSheet): string {
@@ -85,48 +154,16 @@ export function renderPreview(sheet: FactSheet): string {
     for (const unit of sheet.units) kinds.set(unit.kind, (kinds.get(unit.kind) ?? 0) + 1)
     out.push(`By kind: ${UNIT_KINDS.map((kind) => `${kind} ${kinds.get(kind) ?? 0}`).join(', ')}`)
 
-    const unitRows: string[] = []
-    for (const kind of UNIT_KINDS) {
-        for (const unit of sheet.units.filter((u) => u.kind === kind)) {
-            unitRows.push(
-                `${kind} | ${display(unit.name)} | ${display(unit.technology)} | ${unit.state} | ${unit.identity} | ${cite(unit.evidence[0])} | ${display(unit.key)}`,
-            )
-        }
+    for (const name of ['units', 'connections', 'api_specs', 'signals'] as const) {
+        const { title, rows } = sectionRows(sheet, name)
+        out.push('', ...section(title, rows, name))
     }
-    out.push('', ...section('Units (kind | name | technology | state | identity | first citation | key)', unitRows))
-
-    out.push(
-        '',
-        ...section(
-            'Declared connections (source -> target | citation)',
-            sheet.connections.map((c) => `${display(c.source)} -> ${display(c.target)}${c.protocol ? ` [${display(c.protocol)}]` : ''} | ${cite(c.evidence[0])}`),
-        ),
-    )
-
-    out.push(
-        '',
-        ...section(
-            'API specs (path | title | version | paths | unit)',
-            sheet.api_specs.map(
-                (spec) =>
-                    `${display(spec.path)} | ${display(spec.title)} | ${display(spec.version)} | ${spec.path_count} | ${spec.unit_key === null ? 'no unit' : display(spec.unit_key)}`,
-            ),
-        ),
-    )
-
-    out.push(
-        '',
-        ...section(
-            'Worklist: signals still to resolve (key | from | kind | hint | citation)',
-            sheet.signals.map((s) => `${display(s.key)} | ${display(s.from)} | ${s.kind} | ${display(s.hint)} | ${cite(s.evidence[0])}`),
-        ),
-    )
 
     const reasons = Object.entries(sheet.skipped_counts)
     out.push('', `## Skipped (${sheet.skipped.length} files)`)
     if (reasons.length === 0) out.push('none')
     for (const [reason, count] of reasons) {
-        const paths = sheet.skipped.filter((s) => s.reason === reason).map((s) => display(s.path))
+        const paths = sheet.skipped.filter((s) => s.reason === reason && s.path !== '').map((s) => display(s.path))
         const shown = paths.slice(0, SKIPPED_PATHS_SHOWN).join(', ')
         out.push(`${reason}: ${count}${paths.length > 0 ? ` (${shown}${paths.length > SKIPPED_PATHS_SHOWN ? ', ...' : ''})` : ''}`)
     }

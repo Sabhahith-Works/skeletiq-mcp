@@ -46,10 +46,8 @@ export const ENV_TEMPLATE_SUFFIXES: readonly string[] = ['.example', '.sample', 
 export const SKIP_REASONS = [
     'secret_file',
     'symlink',
-    'binary',
     'too_large',
     'large_unread',
-    'not_utf8',
     'unreadable',
     'file_cap',
     'too_deep',
@@ -64,7 +62,6 @@ export type SkipReason = (typeof SKIP_REASONS)[number]
 
 export const READ_ERROR_REASONS: readonly SkipReason[] = [
     'unreadable',
-    'not_utf8',
     'too_large',
     'unparseable',
     'reader_failed',

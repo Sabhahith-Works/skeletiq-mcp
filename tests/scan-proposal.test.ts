@@ -480,6 +480,74 @@ describe('the proposal', () => {
         expect(built.request.coverage).toEqual({ signals_total: 3, signals_closed: 0, dismissed: 0 })
     })
 
+    it('scan_only with components passed says they were not used', async () => {
+        const built = await buildProposal(root, sheet(), {
+            grouping: 'scan_only',
+            components: [{ name: 'Backend', type: 'service', unit_keys: ['compose:api'] }],
+        })
+        expect(built.problems).toContain(
+            'grouping is scan_only, so the components and resolutions you passed were not used. Pass grouping: agent to use them.',
+        )
+        const plain = await buildProposal(root, sheet(), { grouping: 'scan_only' })
+        expect(plain.problems.some((line) => line.startsWith('grouping is scan_only'))).toBe(false)
+    })
+
+    it('a dismissed signal makes no question', async () => {
+        const fact = sheet()
+        const dismissed = fact.signals[0]!.key
+        await writeLockfile(root, {
+            version: 1,
+            commit: 'old',
+            last_proposal_id: null,
+            project_id: null,
+            entries: {},
+            resolutions: { [dismissed]: { kind: 'dismissed', reason: 'not a service' } },
+        })
+        const built = await buildProposal(root, fact, { grouping: 'scan_only' })
+        expect(built.request.open_questions).toHaveLength(2)
+        expect(built.request.open_questions!.map((q) => q.signal_key)).toEqual([fact.signals[1]!.key, fact.signals[2]!.key])
+        expect(built.lock.resolutions[dismissed]).toEqual({ kind: 'dismissed', reason: 'not a service' })
+        expect(built.request.coverage).toEqual({ signals_total: 3, signals_closed: 0, dismissed: 1 })
+        const coverage = built.request.coverage!
+        expect(coverage.signals_closed! + coverage.dismissed! + built.request.open_questions!.length).toBe(coverage.signals_total)
+    })
+
+    it('a refused resolution on a remembered dismissal stays an open question', async () => {
+        const fact = sheet()
+        const key = fact.signals[0]!.key
+        await writeLockfile(root, {
+            version: 1,
+            commit: 'old',
+            last_proposal_id: null,
+            project_id: null,
+            entries: {},
+            resolutions: { [key]: { kind: 'dismissed', reason: 'not a service' } },
+        })
+        const built = await buildProposal(root, fact, {
+            grouping: 'agent',
+            components: [],
+            resolutions: [{ signal_key: key, kind: 'connection', target_unit_key: 'compose:nope' }],
+        })
+        expect(built.problems.some((line) => line.includes('stays an open question'))).toBe(true)
+        expect(built.request.open_questions!.map((q) => q.signal_key)).toContain(key)
+        expect(built.lock.resolutions[key]).toEqual({ kind: 'open_question' })
+    })
+
+    it('a signal for a link a declared connection already covers makes no question', async () => {
+        const covered = { ...signal('api', 'DB_HOST'), hint: 'compose:db' }
+        const built = await buildProposal(root, sheet({ connections: [declaredEdge('api', 'db')], signals: [covered, signal('api', 'CACHE_HOST')] }), {
+            grouping: 'scan_only',
+        })
+        expect(built.request.open_questions).toHaveLength(1)
+        expect(built.request.open_questions![0]!.signal_key).toBe(signal('api', 'CACHE_HOST').key)
+        expect(built.request.coverage).toEqual({ signals_total: 2, signals_closed: 1, dismissed: 0 })
+        const total = built.request.coverage!
+        expect(total.signals_closed! + total.dismissed! + built.request.open_questions!.length).toBe(total.signals_total)
+        expect(built.lock.resolutions[covered.key]).toEqual({ kind: 'connection', connection_key: built.request.connections![0]!.key })
+        const open = await buildProposal(root, sheet({ signals: [covered, signal('api', 'CACHE_HOST')] }), { grouping: 'scan_only' })
+        expect(open.request.open_questions).toHaveLength(2)
+    })
+
     it('adds coverage counts up', async () => {
         const fact = sheet()
         const built = await buildProposal(root, fact, {

@@ -286,6 +286,9 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
             problems.push(`${left.length} unit(s) were not in any component; each became its own component.`)
         }
     } else {
+        if ((input.components?.length ?? 0) > 0 || (input.resolutions?.length ?? 0) > 0) {
+            problems.push('grouping is scan_only, so the components and resolutions you passed were not used. Pass grouping: agent to use them.')
+        }
         for (const unit of sheet.units) add(idFor([unit]), { name: unit.name, type: unit.kind, technology: unit.technology ?? undefined }, [unit])
     }
 
@@ -425,8 +428,26 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
         problems.push(`${overCapSignals.size} resolved connections were not sent (the limit is ${MAX_IMPORT_CONNECTIONS}); their signals stay open questions.`)
     }
 
+    const declaredLinks = new Map(sheet.connections.map((connection) => [`${connection.source}>${connection.target}`, connection.key]))
+    const passed = new Set(input.grouping === 'agent' ? (input.resolutions ?? []).map((resolution) => resolution.signal_key) : [])
     for (const signal of sheet.signals) {
         if (settled.has(signal.key)) continue
+        // A signal the agent resolved in this call but that was refused stays a question.
+        if (!passed.has(signal.key)) {
+            const remembered = saved?.resolutions[signal.key]
+            if (remembered?.kind === 'dismissed') {
+                dismissed += 1
+                resolutions[signal.key] = remembered
+                continue
+            }
+            // A signal whose hint names a unit that a declared connection from its owner already joins asks nothing.
+            const covered = signal.hint !== null && byKey.has(signal.hint) ? declaredLinks.get(`${signal.from}>${signal.hint}`) : undefined
+            if (covered !== undefined) {
+                closed += 1
+                resolutions[signal.key] = { kind: 'connection', connection_key: covered }
+                continue
+            }
+        }
         questions.push(questionFor(signal))
         resolutions[signal.key] = { kind: 'open_question' }
     }

@@ -9,6 +9,7 @@ import * as z from 'zod/v4'
 
 import type { McpServer } from '@modelcontextprotocol/server'
 
+import { SECTION_NAMES } from '../scan/preview.js'
 import { runScanRepo } from '../scan/run.js'
 
 export const repoRootInput = z
@@ -24,6 +25,16 @@ export const scopePathInput = z
 const input = z.object({
     repo_root: repoRootInput,
     scope_path: scopePathInput,
+    section: z
+        .enum(SECTION_NAMES)
+        .optional()
+        .describe('Print the rows of one section instead of the preview: units, connections, signals, api_specs or skipped.'),
+    page: z
+        .number()
+        .int()
+        .min(1)
+        .optional()
+        .describe('With section: the page of 50 rows to print, from 1.'),
 })
 
 const output = z.object({
@@ -49,6 +60,6 @@ export function registerScanRepo(server: McpServer): void {
             outputSchema: output,
             annotations: { readOnlyHint: true, openWorldHint: false },
         },
-        async ({ repo_root, scope_path }) => runScanRepo({ repo_root, scope_path }),
+        async ({ repo_root, scope_path, section, page }) => runScanRepo({ repo_root, scope_path, section, page }),
     )
 }

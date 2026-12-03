@@ -107,7 +107,7 @@ change your provider keys, see billing, or delete your account, whatever scopes 
 
 To keep files or directories out of a scan, list them in `.skeletiq/import-ignore`, in `.gitignore` syntax. `.gitignore` is honoured as well.
 
-After a send, `.skeletiq/scan.lock.json` is written in your repo. It records a hash of each cited line range and how each connection was settled, so a later scan can tell which citations have changed. It is never sent. What is read, written and sent is set out in [SECURITY.md](./SECURITY.md).
+After a send, `.skeletiq/scan.lock.json` is written in your repo. It records a hash of each cited line range and how each connection was settled, so the next scan keeps the same component ids and does not ask again about a signal you dismissed. Each send rewrites the file, and entries for parts that no longer exist are dropped, except those citing a file that was too large to read. It is never sent. What is read, written and sent is set out in [SECURITY.md](./SECURITY.md).
 
 Agents that support skills can follow this procedure from a skill. Copy the `skills/skeletiq-import` folder from this package into your agent's skills folder (for example `.claude/skills/` in a repo). Agents without skills get the short form in the server's instructions.
 
