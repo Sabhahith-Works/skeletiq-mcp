@@ -7,6 +7,8 @@ export const MAX_SCAN_FILE_BYTES = 1_000_000
 export const GIT_FILE_MAX_BYTES = 64 * 1024 * 1024
 export const MAX_SCAN_DEPTH = 12
 export const SCAN_DEADLINE_MS = 60_000
+/** Dry runs whose built request this process keeps, newest first, so `show` with a digest can read them. */
+export const DRY_RUNS_HELD = 10
 
 export const ALWAYS_SKIPPED_DIRS: readonly string[] = [
     '.git',

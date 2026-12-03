@@ -53,13 +53,18 @@ describe('the import skill', () => {
         expect(skill).toContain("cite lines that hold each unit's scanned name")
     })
 
+    it('says to read the dry run with show and its digest', () => {
+        expect(skill).toContain('call `propose_import` with `show`, `page` and `digest` set to the dry run\'s digest')
+        expect(skill).toContain('A call without your grouping after a grouped dry run is refused unless `grouping` is `scan_only`.')
+    })
+
     it('names only tools the server registers', async () => {
         harness = await startHarness(fakeApi(baseRoutes()).fetch)
         const registered = new Set((await harness.listTools()).map((tool) => tool.name))
 
         const named = new Set<string>()
         for (const [, token] of skill.matchAll(/`([a-z]+(?:_[a-z]+)+)(?:\(|`)/g)) named.add(token!)
-        const tools = [...named].filter((token) => !['confirm_digest', 'repo_root', 'scope_path', 'project_id', 'new_project', 'unit_keys', 'source_refs', 'target_refs', 'review_url', 'open_question'].includes(token))
+        const tools = [...named].filter((token) => !['confirm_digest', 'repo_root', 'scope_path', 'project_id', 'new_project', 'unit_keys', 'source_refs', 'target_refs', 'review_url', 'open_question', 'scan_only'].includes(token))
 
         expect(tools).toContain('scan_repo')
         expect(tools).toContain('propose_import')

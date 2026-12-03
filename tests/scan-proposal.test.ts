@@ -13,7 +13,10 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const held = vi.hoisted(() => ({ sheet: null as unknown }))
-vi.mock('../src/scan/scan.js', () => ({ scanRepo: async () => held.sheet }))
+vi.mock('../src/scan/scan.js', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../src/scan/scan.js')>()),
+    scanRepo: async () => held.sheet,
+}))
 
 import { SkeletiqClient } from '../src/http/client.js'
 import { DesignResolver } from '../src/lib/resolve.js'

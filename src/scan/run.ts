@@ -5,7 +5,8 @@
  * `runProposeImport` builds the request and, by default, only describes it (a dry run). It sends
  * only when `confirm_digest` equals the digest of a fresh build and was printed by this process within
  * DIGEST_TTL_MS, and it writes the lockfile only
- * after the server answered 2xx.
+ * after the server answered 2xx. With `show` and `digest` it reads a section of a dry run this process
+ * still holds, without scanning or building again.
  */
 
 import * as z from 'zod/v4'
@@ -27,8 +28,8 @@ import {
     type ComponentInput,
     type ResolutionInput,
 } from './proposal.js'
-import { unreadFiles } from './limits.js'
-import { scanRepo } from './scan.js'
+import { DRY_RUNS_HELD, unreadFiles } from './limits.js'
+import { scanRepo, scopeKey } from './scan.js'
 import { describeHits, findSecrets } from './secrets.js'
 import {
     MAX_IMPORT_PAYLOAD_BYTES,
@@ -50,30 +51,55 @@ export type Section = (typeof SECTIONS)[number]
 /** How long a printed digest stays valid for sending. */
 export const DIGEST_TTL_MS = 30 * 60_000
 const DIGESTS_KEPT = 50
-/** Digests this process has printed in a dry run, with the time each was printed. */
-const printedDigests = new Map<string, number>()
+
+/** One printed dry run. `request` is `null` once DRY_RUNS_HELD newer dry runs were printed. */
+interface PrintedDryRun {
+    at: number
+    root: string
+    scope: string | null
+    grouping: 'agent' | 'scan_only'
+    request: ImportProposalRequest | null
+}
+
+/** Dry runs this process has printed, by digest, oldest first. */
+const printedDigests = new Map<string, PrintedDryRun>()
 
 function dropExpiredDigests(now: number): void {
-    for (const [kept, at] of printedDigests) {
-        if (now - at > DIGEST_TTL_MS) printedDigests.delete(kept)
+    for (const [kept, run] of printedDigests) {
+        if (now - run.at > DIGEST_TTL_MS) printedDigests.delete(kept)
     }
 }
 
-function rememberDigest(digest: string): void {
-    const now = Date.now()
-    dropExpiredDigests(now)
+function rememberDigest(digest: string, run: PrintedDryRun): void {
+    dropExpiredDigests(run.at)
     printedDigests.delete(digest)
-    printedDigests.set(digest, now)
+    printedDigests.set(digest, run)
     while (printedDigests.size > DIGESTS_KEPT) {
         const oldest = printedDigests.keys().next().value
         if (oldest === undefined) break
         printedDigests.delete(oldest)
     }
+    const runs = [...printedDigests.values()]
+    for (const older of runs.slice(0, Math.max(0, runs.length - DRY_RUNS_HELD))) older.request = null
+}
+
+function liveDryRun(digest: string): PrintedDryRun | undefined {
+    dropExpiredDigests(Date.now())
+    return printedDigests.get(digest)
 }
 
 function digestIsLive(digest: string): boolean {
+    return liveDryRun(digest) !== undefined
+}
+
+/** The digest of the newest live dry run grouped by the agent for this repo and scope, if any. */
+function newestGroupedDigest(root: string, scope: string | null): string | null {
     dropExpiredDigests(Date.now())
-    return printedDigests.has(digest)
+    let newest: string | null = null
+    for (const [digest, run] of printedDigests) {
+        if (run.grouping === 'agent' && run.root === root && run.scope === scope) newest = digest
+    }
+    return newest
 }
 
 export const CUT_SHORT_LINE =
@@ -85,7 +111,7 @@ export interface ScanInput {
 }
 
 export interface ProposeInput extends ScanInput {
-    /** Defaults to `agent` when `components`, `connections` or `questions` holds an entry, otherwise `scan_only`. */
+    /** Defaults to `agent` when `components`, `resolutions`, `connections` or `questions` holds an entry, otherwise `scan_only`. */
     grouping?: 'agent' | 'scan_only' | undefined
     components?: ComponentInput[] | undefined
     resolutions?: ResolutionInput[] | undefined
@@ -100,15 +126,26 @@ export interface ProposeInput extends ScanInput {
     new_project?: boolean | undefined
     show?: Section | undefined
     page?: number | undefined
+    /** The digest of a dry run this process holds; with `show`, that dry run's section is read instead of a new build. */
+    digest?: string | undefined
     confirm_digest?: string | undefined
 }
 
 type Target = NonNullable<ImportProposalRequest['target']>
 
-async function openRepo(input: ScanInput): Promise<{ root: string; sheet: FactSheet; lock: Lockfile | null } | ToolResult> {
+async function repoRootOf(input: ScanInput): Promise<string | ToolResult> {
     const requested = input.repo_root ?? process.cwd()
     const root = await resolveRepoRoot(requested)
-    if (root === null) return failure(`repo_root ${requested} cannot be read; pass the repository folder.`)
+    return root === null ? failure(`repo_root ${requested} cannot be read; pass the repository folder.`) : root
+}
+
+async function openRepo(input: ScanInput): Promise<{ root: string; sheet: FactSheet; lock: Lockfile | null } | ToolResult> {
+    const root = await repoRootOf(input)
+    if (isResult(root)) return root
+    return scanAt(root, input)
+}
+
+async function scanAt(root: string, input: ScanInput): Promise<{ root: string; sheet: FactSheet; lock: Lockfile | null }> {
     const { lock } = await readLockfile(root)
     const sheet = await scanRepo(root, {
         ...(input.scope_path === undefined ? {} : { scopePath: input.scope_path }),
@@ -299,6 +336,53 @@ function sectionItems(request: ImportProposalRequest, section: Section): unknown
     }
 }
 
+interface ShownSection {
+    /** A blank line, the paging line, then the items as JSON or `none`. */
+    lines: string[]
+    /** The index in `lines` of the items' JSON, or -1 when the page is empty. */
+    itemsAt: number
+    section: { name: Section; page: number; items: unknown[] }
+}
+
+function shownSection(request: ImportProposalRequest, show: Section, page: number | undefined): ShownSection {
+    const items = sectionItems(request, show)
+    const shownPage = Math.max(1, Math.floor(page ?? 1))
+    const from = (shownPage - 1) * SECTION_PAGE_SIZE
+    const slice = items.slice(from, from + SECTION_PAGE_SIZE)
+    return {
+        lines: [
+            '',
+            `## ${show}: items ${slice.length === 0 ? 0 : from + 1} to ${from + slice.length} of ${items.length} (page ${shownPage})`,
+            slice.length === 0 ? 'none' : JSON.stringify(slice, null, 1),
+        ],
+        itemsAt: slice.length === 0 ? -1 : 2,
+        section: { name: show, page: shownPage, items: slice },
+    }
+}
+
+/** Arguments that change what a build holds; `show` with a digest reads a held build, so it uses none of them. */
+const BUILD_ARGUMENTS = ['grouping', 'components', 'resolutions', 'connections', 'questions', 'project_id', 'title', 'new_project'] as const
+
+/** A section of the dry run held for `digest`, or the refusal when it can't be read for this repo and scope. */
+function heldSection(input: ProposeInput, show: Section, digest: string, root: string, scope: string | null): ToolResult {
+    const run = liveDryRun(digest)
+    if (run === undefined || run.request === null) {
+        return failure('That dry run is more than 30 minutes old, was made in another session, or is no longer held. Run the dry run again.')
+    }
+    if (run.root !== root || run.scope !== scope) {
+        return failure('That digest is from a dry run of another repo or scope path. Nothing was shown. Pass the repo_root and scope_path of that dry run, or run the dry run again for this one.')
+    }
+    const shown = shownSection(run.request, show, input.page)
+    const lines = [DATA_NOTICE, 'Read from the dry run held for that digest: nothing was scanned, built or sent.']
+    const ignored = BUILD_ARGUMENTS.filter((name) => input[name] !== undefined)
+    if (ignored.length > 0) lines.push(`Not used: ${ignored.join(', ')}. show with digest reads the dry run as it was built.`)
+    const itemsAt = shown.itemsAt === -1 ? -1 : lines.length + shown.itemsAt
+    lines.push(...shown.lines)
+    // The structured half already holds the shown items, so its report leaves that JSON out.
+    const report = lines.filter((_, index) => index !== itemsAt)
+    return okWithReport({ digest, section: shown.section }, lines.join('\n'), report.join('\n'))
+}
+
 function refusalFor(request: ImportProposalRequest): string | null {
     if (request.components.length === 0) {
         return 'Nothing to propose: the scan found no units. Point repo_root or scope_path at a folder that holds compose files, Kubernetes manifests, Dockerfiles or package manifests.'
@@ -325,13 +409,35 @@ export async function runProposeImport(
     input: ProposeInput,
 ): Promise<ToolResult> {
     return guard(async () => {
-        const opened = await openRepo(input)
-        if (isResult(opened)) return opened
-        const { root, sheet, lock } = opened
-        const sending = input.confirm_digest !== undefined
+        const root = await repoRootOf(input)
+        if (isResult(root)) return root
+        const scope = scopeKey(root, input.scope_path)
+        if (input.digest !== undefined && input.confirm_digest !== undefined) {
+            return failure('Pass digest to read a dry run or confirm_digest to send it, not both. Nothing was built or sent.')
+        }
+        if (input.digest !== undefined && input.show === undefined) {
+            return failure('Nothing was shown or sent: digest reads a dry run only with show. To read it, add show; to send, pass confirm_digest instead.')
+        }
+        if (input.digest !== undefined && input.show !== undefined) return heldSection(input, input.show, input.digest, root, scope)
 
-        const fromAgent = [input.components, input.connections, input.questions].some((list) => list !== undefined && list.length > 0)
+        const fromAgent = [input.components, input.resolutions, input.connections, input.questions].some(
+            (list) => list !== undefined && list.length > 0,
+        )
+        if (input.grouping === undefined && !fromAgent) {
+            const grouped = newestGroupedDigest(root, scope)
+            if (grouped !== null) {
+                return failure(
+                    `Nothing was built or sent: this call passes no grouping, and this process holds a grouped dry run of this repo (digest ${grouped}). ` +
+                        `To read it, call again with show and digest "${grouped}". ` +
+                        'To send it, repeat its components, resolutions, connections and questions with confirm_digest. ' +
+                        'To dry-run the scan alone on purpose, pass grouping: "scan_only".',
+                )
+            }
+        }
         const grouping = input.grouping ?? (fromAgent ? 'agent' : 'scan_only')
+
+        const { sheet, lock } = await scanAt(root, input)
+        const sending = input.confirm_digest !== undefined
         const base = {
             grouping,
             components: input.components,
@@ -406,19 +512,12 @@ export async function runProposeImport(
             }
             let shownItemsAt = -1
             if (input.show !== undefined) {
-                const items = sectionItems(request, input.show)
-                const page = Math.max(1, Math.floor(input.page ?? 1))
-                const from = (page - 1) * SECTION_PAGE_SIZE
-                const slice = items.slice(from, from + SECTION_PAGE_SIZE)
-                lines.push(
-                    '',
-                    `## ${input.show}: items ${slice.length === 0 ? 0 : from + 1} to ${from + slice.length} of ${items.length} (page ${page})`,
-                    slice.length === 0 ? 'none' : JSON.stringify(slice, null, 1),
-                )
-                if (slice.length > 0) shownItemsAt = lines.length - 1
-                structured['section'] = { name: input.show, page, items: slice }
+                const shown = shownSection(request, input.show, input.page)
+                if (shown.itemsAt !== -1) shownItemsAt = lines.length + shown.itemsAt
+                lines.push(...shown.lines)
+                structured['section'] = shown.section
             }
-            rememberDigest(built.digest)
+            rememberDigest(built.digest, { at: Date.now(), root, scope, grouping, request })
             lines.push('', `To send exactly this, call again with confirm_digest "${built.digest}".`)
             // The structured half already holds a shown section's items, so its report leaves that JSON out.
             const report = lines.filter((_, index) => index !== shownItemsAt)

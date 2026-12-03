@@ -3,7 +3,8 @@
  *
  * By default a dry run: it describes the exact request and its digest, and sends nothing. It sends
  * only when `confirm_digest` equals the digest of a fresh build and was printed by this process within
- * the last 30 minutes. A person accepts the proposal in
+ * the last 30 minutes. With `show` and `digest` it reads a section of a dry run this process holds.
+ * A person accepts the proposal in
  * SkeletIQ; this tool has no way to change a design.
  */
 
@@ -71,13 +72,17 @@ const input = z.object({
     grouping: z
         .enum(['agent', 'scan_only'])
         .optional()
-        .describe('Defaults to agent when components, connections or questions is given, otherwise scan_only.'),
+        .describe('Defaults to agent when components, resolutions, connections or questions is given, otherwise scan_only.'),
     components: z.array(component).optional().describe('How the scanned units group into components.'),
     resolutions: z.array(resolution).optional().describe('How each worklist signal is closed.'),
     connections: z.array(addedConnection).optional().describe('Connections you found in the code that the worklist did not ask about.'),
     questions: z.array(addedQuestion).optional().describe('Your own questions for the person, for example about a service the scan missed.'),
     show: z.enum(SECTIONS).optional().describe('A section of the payload to read: components, connections, questions, units, unit_connections, env_names, repo or skipped.'),
     page: z.number().int().positive().optional().describe(`The page of that section, ${SECTION_PAGE_SIZE} items a page. Defaults to 1.`),
+    digest: z
+        .string()
+        .optional()
+        .describe('The digest of a dry run made in this session. With show, reads that dry run without sending the grouping again.'),
     confirm_digest: z
         .string()
         .optional()
@@ -108,6 +113,8 @@ export function registerProposeImport(server: McpServer, client: SkeletiqClient,
                 'Builds a proposed design from a fresh scan of this repo and the grouping you pass. By default it is ' +
                 'a dry run: it returns a summary and a digest, and sends nothing. Read the sections with show ' +
                 `(components, connections, questions, units, unit_connections, env_names, repo, skipped; ${SECTION_PAGE_SIZE} items a page) and show the person what will be sent. ` +
+                'To read a section of a dry run you already made, pass show and digest set to its digest; the grouping is not needed again. ' +
+                'After a grouped dry run, a call that passes no components, resolutions, connections or questions is refused unless grouping is scan_only. ' +
                 'Connections you add always need a person\'s decision, even when their lines hold both names. ' +
                 'Send only when the person says so, by calling again with confirm_digest set to the digest. ' +
                 'A confirmed send also writes .skeletiq/scan.lock.json in the repo. ' +

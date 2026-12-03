@@ -363,6 +363,12 @@ function linkLoneService(
     return added
 }
 
+/** The scope path relative to `root`, with `/` separators; `null` for the whole repo. */
+export function scopeKey(root: string, scopePath: string | undefined): string | null {
+    const scoped = path.relative(root, path.resolve(root, scopePath ?? '')).split(path.sep).join('/')
+    return scoped === '' ? null : scoped
+}
+
 export async function scanRepo(root: string, options: ScanOptions = {}): Promise<FactSheet> {
     return scanWith(root, options, READERS)
 }
@@ -458,8 +464,7 @@ export async function scanWith(root: string, options: ScanOptions, readers: Name
     const truncated = walk.truncated || refused.size > 0
     if (!truncated) {
         // A cut-short scan may have missed a second service.
-        const scanned = path.relative(root, path.resolve(root, options.scopePath ?? '')).split(path.sep).join('/')
-        connections.push(...linkLoneService(units, connections, directories, scanned === '' ? '.' : scanned))
+        connections.push(...linkLoneService(units, connections, directories, scopeKey(root, options.scopePath) ?? '.'))
     }
     connections.sort((a, b) => compare(a.key, b.key))
     const signals: ScanSignal[] = dedupeByKey(
