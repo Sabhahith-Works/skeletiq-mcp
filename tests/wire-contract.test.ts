@@ -149,6 +149,9 @@ const ACKNOWLEDGED_UNREAD: Record<string, Record<string, string>> = {
         change_label:
             'A one-line label for the person reading version history. The agent is handed the ' +
             'design and its contract, not the history row’s caption.',
+        import_written:
+            'Tells the web app’s Requirements panel which text to show for a version an import wrote; ' +
+            'an agent does not need it.',
         edge_direction_notice:
             'A one-time notice that this project’s stored arrows were rewritten to caller → ' +
             'callee. The connector is never handed the old ones: every read is normalised before it ' +

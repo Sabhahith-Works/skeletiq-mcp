@@ -188,6 +188,12 @@
           "nullable": false,
           "item": null
         },
+        "import_written": {
+          "required": false,
+          "kind": "scalar",
+          "nullable": false,
+          "item": null
+        },
         "is_released": {
           "required": true,
           "kind": "scalar",
