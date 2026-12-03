@@ -22,6 +22,8 @@ export interface ReaderResult {
     envNames: string[]
     /** OpenAPI and Swagger files found, one record per file. */
     apiSpecs?: ApiSpec[]
+    /** Unit key to the folders whose Dockerfile and manifest units that unit takes. */
+    takes?: Record<string, string[]>
     skipped: ReaderSkipped[]
 }
 
@@ -34,7 +36,12 @@ export const NAMED_TARGET_PREFIX = 'name:'
 
 export type ReadFile = (rel: string) => Promise<string | null>
 
-export type Reader = (files: WalkedFile[], read: ReadFile) => Promise<ReaderResult>
+/** What a reader may know about the scan beyond the files: the name of the repo. */
+export interface ReaderContext {
+    repoName: string
+}
+
+export type Reader = (files: WalkedFile[], read: ReadFile, context?: ReaderContext) => Promise<ReaderResult>
 
 export function emptyResult(): ReaderResult {
     return { units: [], connections: [], signals: [], envNames: [], skipped: [] }

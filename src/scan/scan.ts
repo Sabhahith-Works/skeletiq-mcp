@@ -17,6 +17,7 @@ import { composeServices, readCompose } from './readers/compose.js'
 import { readDockerfiles } from './readers/dockerfile.js'
 import { readEnvNames } from './readers/env.js'
 import { readKubernetes } from './readers/kubernetes.js'
+import { isPlatformFile, readPlatformFiles } from './readers/platform.js'
 import { readTerraform } from './readers/terraform.js'
 import { readManifests } from './readers/manifests.js'
 import { readOpenApi } from './readers/openapi.js'
@@ -90,6 +91,7 @@ export const READERS: NamedReader[] = [
     { name: 'spring', run: readSpringConfig, owns: isSpringConfig },
     { name: 'openapi', run: readOpenApi, owns: (rel) => /\.(json|ya?ml)$/i.test(rel), catchAll: true },
     { name: 'terraform', run: readTerraform, owns: (rel) => /\.tf$/i.test(rel) },
+    { name: 'platform', run: readPlatformFiles, owns: isPlatformFile },
 ]
 
 const IMAGE_TECHNOLOGIES = new Set(IMAGE_RULES.map((rule) => rule.technology))
@@ -198,7 +200,9 @@ function imageBase(unit: ScanUnit): string {
 /**
  * Folds the units that describe one deployable into one, in three passes:
  *
- * 1. A compose service takes the Dockerfile and manifest units of its `build` context directories.
+ * 1. A compose service takes the Dockerfile and manifest units of its `build` context directories;
+ *    a platform unit takes those of the folders in its reader's `takes`. A folder a compose service
+ *    already took stays with that service.
  * 2. A Dockerfile unit left over joins the manifest unit of the deepest directory that holds it.
  * 3. A Dockerfile, manifest or Spring config unit left over joins the compose or Kubernetes unit
  *    with the same name (by `normalizeName`), or else the one whose image is named like it; the
@@ -326,6 +330,7 @@ export async function scanRepo(root: string, options: ScanOptions = {}): Promise
 export async function scanWith(root: string, options: ScanOptions, readers: NamedReader[]): Promise<FactSheet> {
     const isReadError = (rel: string) =>
         readers.some((reader) => !reader.catchAll && reader.owns(rel)) || (options.citedPaths?.has(rel) ?? false)
+    const repo = await readRepoRef(root, options.scopePath)
     const now = options.now ?? Date.now
     const started = now()
     const walk = await walkRepo(root, {
@@ -346,7 +351,7 @@ export async function scanWith(root: string, options: ScanOptions, readers: Name
     const skipped: SkippedPath[] = walk.skipped.map((entry) => ({ path: entry.path, reason: entry.reason }))
     for (const reader of readers) {
         try {
-            results.push(await reader.run(walk.files, read))
+            results.push(await reader.run(walk.files, read, { repoName: repo.name }))
         } catch (error) {
             process.stderr.write(`skeletiq-mcp: scan reader ${reader.name} failed (${errorCode(error)})\n`)
             results.push(emptyResult())
@@ -368,6 +373,13 @@ export async function scanWith(root: string, options: ScanOptions, readers: Name
             if (refused.has(skipped[i]!.path)) skipped.splice(i, 1)
         }
         for (const rel of refused) skipped.push({ path: rel, reason: 'deadline' })
+    }
+    for (const result of results) {
+        for (const [unitKey, folders] of Object.entries(result.takes ?? {})) {
+            const list = contexts.get(unitKey) ?? []
+            for (const folder of folders) if (!list.includes(folder)) list.push(folder)
+            contexts.set(unitKey, list)
+        }
     }
     const { units: mergedUnits, remap } = mergeUnits(
         dedupeByKey(results.flatMap((result) => result.units)),
@@ -422,7 +434,7 @@ export async function scanWith(root: string, options: ScanOptions, readers: Name
 
     return {
         schema_version: IMPORT_SCHEMA_VERSION,
-        repo: await readRepoRef(root, options.scopePath),
+        repo,
         units,
         connections,
         signals,
