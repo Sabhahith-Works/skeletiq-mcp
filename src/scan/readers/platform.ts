@@ -1,9 +1,13 @@
 /**
- * Reads platform deploy files: `Procfile` and `fly.toml`.
+ * Reads platform deploy files: `Procfile`, `Procfile.dev` and `fly.toml`.
  *
- * - Each `name: command` line of a `Procfile` is a `service` unit keyed `platform:<dir>:<name>`,
- *   named `<folder>-<name>` (the folder alone for `web`), with the line as its evidence. The command
- *   is read as text and never run. A line with no colon is ignored.
+ * - Each `name: command` line of a `Procfile` is a `service` unit keyed `platform:<dir>:<name>`, with
+ *   the line as its evidence. In a folder it is named `<folder>-<name>` (the folder alone for `web`).
+ *   At the root it is named by the process name, and `web` by the repo name. The command is read as
+ *   text and never run. A line with no colon is ignored. `Procfile.dev` is read the same way; a
+ *   process in both files is one unit.
+ * - A process that a compose file in the same folder also declares, under the same name, is that
+ *   service: the line is added to the compose unit's evidence and makes no unit of its own.
  * - A `fly.toml` is one `service` unit keyed `platform:<dir>:fly`, named by its `app` key; when it
  *   has a `[processes]` table, one unit per entry instead, keyed `platform:<dir>:fly-<process>`. A
  *   `[mounts]` table makes nothing.
@@ -15,16 +19,18 @@
 
 import path from 'node:path'
 
-import { ParseError, parseToml } from '../parsers.js'
+import { ParseError, parseToml, parseYamlDocuments } from '../parsers.js'
 import type { LineRef, ScanUnit } from '../types.js'
+import type { WalkedFile } from '../walk.js'
+import { composeServices, definesService, isComposeFile } from './compose.js'
 import { emptyResult, errorCode, escapeRegExp, isRecord } from './reader.js'
-import type { Reader, ReaderResult } from './reader.js'
+import type { ReadFile, Reader, ReaderResult } from './reader.js'
 
 const SOURCE = 'platform'
 const PROCFILE_LINE = /^\s*([A-Za-z0-9_.-]+)\s*:\s*(\S.*)$/
 
-/** Whether a walked path is a `Procfile` or `fly.toml`. */
-export const isPlatformFile = (rel: string) => /(^|\/)(Procfile|fly\.toml)$/.test(rel)
+/** Whether a walked path is a `Procfile`, a `Procfile.dev` or a `fly.toml`. */
+export const isPlatformFile = (rel: string) => /(^|\/)(Procfile(\.dev)?|fly\.toml)$/.test(rel)
 
 function folderName(dir: string, repoName: string): string {
     return dir === '.' ? repoName : path.posix.basename(dir)
@@ -50,21 +56,48 @@ function lineMatching(lines: string[], pattern: RegExp, from = 0): number {
     return 1
 }
 
-function readProcfile(result: ReaderResult, takes: Record<string, string[]>, rel: string, text: string, repoName: string): void {
+/** The services the compose files of each folder in `dirs` define, by folder. */
+async function composeNames(files: WalkedFile[], dirs: ReadonlySet<string>, read: ReadFile): Promise<Map<string, Set<string>>> {
+    const names = new Map<string, Set<string>>()
+    for (const file of files) {
+        const dir = path.posix.dirname(file.path)
+        if (!dirs.has(dir) || !isComposeFile(file.path)) continue
+        const text = await read(file.path)
+        if (text === null) continue
+        try {
+            for (const doc of parseYamlDocuments(text)) {
+                for (const [name, body] of Object.entries(composeServices(doc.value)?.services ?? {})) {
+                    if (definesService(body)) names.set(dir, (names.get(dir) ?? new Set()).add(name))
+                }
+            }
+        } catch (error) {
+            // The compose reader reports the file.
+            if (!(error instanceof ParseError)) throw error
+        }
+    }
+    return names
+}
+
+function readProcfile(result: ReaderResult, takes: Record<string, string[]>, rel: string, text: string, repoName: string, deployed: ReadonlySet<string>): void {
     const dir = path.posix.dirname(rel)
     const folder = folderName(dir, repoName)
     const seen = new Set<string>()
     let first: string | null = null
     let web: string | null = null
-    text.split(/\r?\n/).forEach((line, index) => {
-        if (/^\s*#/.test(line)) return
-        const found = PROCFILE_LINE.exec(line)
+    text.split(/\r?\n/).forEach((raw, index) => {
+        if (/^\s*#/.test(raw)) return
+        const found = PROCFILE_LINE.exec(raw)
         const process = found?.[1]
         if (process === undefined || seen.has(process)) return
         seen.add(process)
+        const line: LineRef = { path: rel, start_line: index + 1, end_line: index + 1 }
+        if (deployed.has(process)) {
+            result.units.push(unit(`compose:${process}`, process, 'weak', line))
+            return
+        }
         const key = `platform:${dir}:${process}`
-        const name = process === 'web' ? folder : `${folder}-${process}`
-        const at: LineRef = { path: rel, start_line: index + 1, end_line: index + 1, match: { token: process, in: 'lines' } }
+        const name = process === 'web' ? folder : dir === '.' ? process : `${folder}-${process}`
+        const at: LineRef = name === process ? line : { ...line, match: { token: process, in: 'lines' } }
         result.units.push(unit(key, name, 'weak', at))
         first ??= key
         if (process === 'web') web = key
@@ -104,6 +137,8 @@ export const readPlatformFiles: Reader = async (files, read, context) => {
     const result: ReaderResult = emptyResult()
     const takes: Record<string, string[]> = {}
     const found = files.filter((f) => isPlatformFile(f.path)).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+    const procfileDirs = new Set(found.filter((f) => path.posix.basename(f.path) !== 'fly.toml').map((f) => path.posix.dirname(f.path)))
+    const deployed = await composeNames(files, procfileDirs, read)
     for (const file of found) {
         const text = await read(file.path)
         if (text === null) {
@@ -114,8 +149,9 @@ export const readPlatformFiles: Reader = async (files, read, context) => {
         const own: Record<string, string[]> = {}
         const before = result.units.length
         try {
-            if (path.posix.basename(file.path) === 'Procfile') readProcfile(result, own, file.path, text, repoName)
-            else readFly(result, own, file.path, text, repoName)
+            if (path.posix.basename(file.path) !== 'fly.toml') {
+                readProcfile(result, own, file.path, text, repoName, deployed.get(path.posix.dirname(file.path)) ?? new Set())
+            } else readFly(result, own, file.path, text, repoName)
         } catch (error) {
             result.units.length = before
             if (error instanceof ParseError) {

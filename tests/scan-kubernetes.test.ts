@@ -353,3 +353,78 @@ spec:
         expect(sheet.signals.filter((s) => s.kind === 'env_value')).toHaveLength(count)
     })
 })
+
+describe('connections from a workload', () => {
+    const deployment = (name: string, container: string, extra = '') => `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ${name}
+spec:
+  template:
+    metadata:
+      labels:
+        app: ${name}
+    spec:
+      containers:
+        - name: main
+${container}
+${extra}---
+`
+    const svc = (name: string, app: string) => `apiVersion: v1\nkind: Service\nmetadata:\n  name: ${name}\nspec:\n  selector:\n    app: ${app}\n---\n`
+
+    it('an env value naming a Service connects to the workload it selects and stays a signal', async () => {
+        await put('all.yaml', deployment('web', '          image: acme/web\n          env:\n            - name: API_ADDR\n              value: api-svc:8080') + deployment('api', '          image: acme/api') + svc('api-svc', 'api'))
+        const result = await run()
+        expect(result.connections).toEqual([
+            {
+                key: 'k8s:Deployment/default/web->k8s:Deployment/default/api',
+                source: 'k8s:Deployment/default/web',
+                target: 'k8s:Deployment/default/api',
+                protocol: null,
+                evidence: [{ path: 'all.yaml', start_line: 15, end_line: 16, match: { token: 'API_ADDR', in: 'lines' } }],
+            },
+        ])
+        expect(result.signals.map((s) => [s.name, s.hint])).toEqual([['API_ADDR', 'api-svc']])
+    })
+
+    it('a whole value is a host only for a variable named like one or a cluster host name', async () => {
+        const env = '          image: acme/web\n          env:\n            - name: DB_HOST\n              value: db\n            - name: ZIPKIN\n              value: traces.default.svc.cluster.local\n            - name: OWNER\n              value: api'
+        await put('all.yaml', ['db', 'traces', 'api'].map((name) => deployment(name, `          image: acme/${name}`)).join('') + deployment('web', env))
+        expect((await run()).connections.map((c) => c.target)).toEqual(['k8s:Deployment/default/db', 'k8s:Deployment/default/traces'])
+    })
+
+    it('a variable that lists who may call the workload stays a signal and connects nothing', async () => {
+        const env = '          image: acme/api\n          env:\n            - name: CORS_ORIGIN\n              value: http://web:3000\n            - name: ALLOWED_HOSTS\n              value: web'
+        await put('all.yaml', deployment('api', env) + deployment('web', '          image: acme/web'))
+        const result = await run()
+        expect(result.connections).toEqual([])
+        expect(result.signals.map((s) => [s.name, s.hint])).toEqual([['CORS_ORIGIN', 'web'], ['ALLOWED_HOSTS', 'web']])
+    })
+
+    it('a host in the command or the arguments connects, cited there', async () => {
+        await put('all.yaml', deployment('heap', '          image: acme/heap\n          command:\n            - /heap\n            - --sink=influxdb:http://metrics:8086') + deployment('metrics', '          image: influxdb'))
+        expect((await run()).connections).toMatchObject([
+            { source: 'k8s:Deployment/default/heap', target: 'k8s:Deployment/default/metrics', evidence: [{ path: 'all.yaml', start_line: 15, end_line: 16, match: { token: 'metrics', in: 'lines' } }] },
+        ])
+    })
+
+    it('a variable of an outside service connects the workload to it', async () => {
+        await put('all.yaml', deployment('ai', '          image: acme/ai\n          env:\n            - name: ALLOYDB_CLUSTER_NAME\n              value: main'))
+        const result = await run()
+        expect(result.units.map((u) => [u.name, u.state])).toEqual([['ai', 'declared'], ['Google Cloud AlloyDB', 'observed']])
+        expect(result.connections).toMatchObject([{ target: 'third-party:Google Cloud AlloyDB', protocol: 'https', evidence: [{ start_line: 15, end_line: 16 }] }])
+    })
+
+    it('reads the items of a List', async () => {
+        await put('list.yaml', 'apiVersion: v1\nkind: List\nitems:\n- apiVersion: apps/v1\n  kind: Deployment\n  metadata:\n    name: tracing\n  spec:\n    template:\n      spec:\n        containers:\n        - name: main\n          image: acme/tracing\n')
+        expect((await run()).units).toMatchObject([{ key: 'k8s:Deployment/default/tracing', evidence: [{ path: 'list.yaml', start_line: 4, end_line: 13 }] }])
+    })
+
+    it('a container port named after a store gives an unknown image its kind', async () => {
+        await put('all.yaml', deployment('user-db', '          image: acme/user-db\n          ports:\n            - name: mongo\n              containerPort: 27017') + deployment('web', '          image: acme/web\n          ports:\n            - name: http\n              containerPort: 80'))
+        expect((await run()).units.map((u) => [u.name, u.kind, u.technology])).toEqual([
+            ['user-db', 'database', 'MongoDB'],
+            ['web', 'service', 'acme/web'],
+        ])
+    })
+})

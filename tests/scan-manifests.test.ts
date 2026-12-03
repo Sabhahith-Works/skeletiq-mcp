@@ -33,6 +33,15 @@ describe('technology table', () => {
         expect(classifyImage('acme/postgres-exporter')).toBeNull()
     })
 
+    it('knows an image of an unlisted publisher by its own name', () => {
+        expect(classifyImage('wurstmeister/kafka')).toEqual({ kind: 'queue', technology: 'Kafka' })
+        expect(classifyImage('ghcr.io/acme/postgres:14')).toEqual({ kind: 'database', technology: 'PostgreSQL' })
+        expect(classifyImage('mcr.microsoft.com/mssql/server')).toEqual({ kind: 'database', technology: 'SQL Server' })
+        expect(classifyImage('pgvector/pgvector:pg16')?.technology).toBe('PostgreSQL')
+        expect(classifyImage('gcr.io/google_containers/heapster-influxdb-amd64:v1.3.3')?.technology).toBe('InfluxDB')
+        expect(classifyImage('acme/server')).toBeNull()
+    })
+
     it('classifies a client library by ecosystem and folds PyPI names', () => {
         expect(classifyDependency('npm', 'pg')?.technology).toBe('PostgreSQL')
         expect(classifyDependency('pypi', 'Psycopg2_Binary')?.technology).toBe('PostgreSQL')
@@ -421,7 +430,7 @@ describe('Rust, Ruby, PHP and .NET manifests', () => {
 
     it('a provider dependency is a connection and not also a signal', async () => {
         const result = await run({ 'Cargo.toml': '[package]\nname = "x"\n\n[dependencies]\naxum = "1"\naws-sdk-s3 = "1"\n' })
-        expect(result.connections.map((c) => c.target)).toEqual(['third-party:AWS S3'])
+        expect(result.connections.map((c) => c.target)).toEqual(['third-party:Amazon S3'])
         expect(result.signals).toEqual([])
     })
 
@@ -450,13 +459,26 @@ describe('Rust, Ruby, PHP and .NET manifests', () => {
             ['rubygems', 'newrelic_rpm', 'New Relic'],
             ['composer', 'sentry/sentry', 'Sentry'],
             ['composer', 'kreait/firebase-php', 'Firebase'],
-            ['composer', 'league/flysystem-aws-s3-v3', 'AWS S3'],
+            ['composer', 'league/flysystem-aws-s3-v3', 'Amazon S3'],
             ['nuget', 'Sentry', 'Sentry'],
             ['nuget', 'AWSSDK.SimpleEmailV2', 'AWS SES'],
             ['nuget', 'Azure.Storage.Blobs', 'Azure Blob Storage'],
             ['rubygems', 'openai', 'OpenAI'],
             ['nuget', 'Supabase', 'Supabase'],
-            ['composer', 'league/oauth2-google', 'Google sign-in'],
+            ['composer', 'league/oauth2-google', 'Google OAuth'],
+            ['composer', 'socialiteproviders/gitlab', 'GitLab'],
+            ['composer', 'socialiteproviders/microsoft-azure', 'Microsoft Azure'],
+            ['composer', 'socialiteproviders/okta', 'Okta'],
+            ['rubygems', 'jd-paperclip-azure', 'Azure Blob Storage'],
+            ['rubygems', 'hcaptcha', 'hCaptcha'],
+            ['pypi', 'boto3', 'AWS'],
+            ['pypi', 'langchain-google-alloydb-pg', 'Google Cloud AlloyDB'],
+            ['go', 'cloud.google.com/go/profiler', 'Google Cloud Profiler'],
+            ['nuget', 'Google.Cloud.Spanner.Data', 'Google Cloud Spanner'],
+            ['go', 'cloud.google.com/go/spanner', 'Google Cloud Spanner'],
+            ['pypi', 'google-cloud-trace', 'Google Cloud Operations'],
+            ['npm', '@google-cloud/trace-agent', 'Google Cloud Operations'],
+            ['maven', 'spring-ai-starter-model-openai', 'OpenAI'],
         ]
         for (const [eco, name, provider] of rows) expect(matchDependency(eco, name)?.name).toBe(provider)
         expect(classifyDependency('composer', 'aws/aws-sdk-php')).toBeNull()
@@ -480,5 +502,39 @@ describe('Rust, Ruby, PHP and .NET manifests', () => {
     it('sanic and tornado name a PyPI framework', () => {
         expect(frameworkFor('pypi', 'Sanic')).toBe('Sanic')
         expect(frameworkFor('pypi', 'tornado')).toBe('Tornado')
+    })
+})
+
+describe('gateway libraries', () => {
+    it.each([
+        ['pom.xml', '<project>\n<artifactId>edge</artifactId>\n<dependencies>\n<dependency><artifactId>spring-boot-starter-web</artifactId></dependency>\n<dependency><artifactId>spring-cloud-starter-zuul</artifactId></dependency>\n</dependencies>\n</project>\n', 'Spring Cloud Zuul', 'spring-cloud-starter-zuul'],
+        ['pom.xml', '<project>\n<artifactId>edge</artifactId>\n<dependencies>\n<dependency><artifactId>spring-boot-starter-webflux</artifactId></dependency>\n<dependency><artifactId>spring-cloud-starter-gateway</artifactId></dependency>\n</dependencies>\n</project>\n', 'Spring Cloud Gateway', 'spring-cloud-starter-gateway'],
+        ['Edge.csproj', '<Project Sdk="Microsoft.NET.Sdk.Web">\n<ItemGroup>\n\n\n<PackageReference Include="Yarp.ReverseProxy" Version="2.1.0" />\n</ItemGroup>\n</Project>\n', 'YARP', 'Yarp.ReverseProxy'],
+    ])('%s: a web service that depends on a gateway library is a gateway', async (file, text, technology, token) => {
+        const result = await readManifests([{ path: `edge/${file}`, size: text.length }], () => Promise.resolve(text))
+        expect(result.units).toMatchObject([{ key: 'manifest:edge', kind: 'gateway', technology }])
+        expect(result.units[0]?.evidence).toContainEqual({ path: `edge/${file}`, start_line: 5, end_line: 5, match: { token, in: 'lines' } })
+    })
+})
+
+describe('what a Dockerfile builds', () => {
+    const build = async (text: string) => (await readDockerfiles([{ path: 'x/Dockerfile', size: text.length }], () => Promise.resolve(text))).units[0]
+
+    it('a database image that starts a backup script is a service', async () => {
+        const unit = await build('FROM postgres:16\nCOPY backup.sh /backup.sh\nENTRYPOINT ["/backup.sh"]\n')
+        expect(unit).toMatchObject({ kind: 'service', technology: 'PostgreSQL' })
+        expect((await build('FROM postgres:16\nCMD ["postgres", "-c", "log_statement=all"]\n'))?.kind).toBe('database')
+    })
+
+    it('a web server with pages copied into it is the service that serves them', async () => {
+        const unit = await build('FROM node:20 AS build\nRUN npm run build\nFROM nginx:1\nCOPY --from=build /app/dist /usr/share/nginx/html\n')
+        expect(unit).toMatchObject({ kind: 'service', technology: 'NGINX', evidence: [{ path: 'x/Dockerfile', start_line: 3, end_line: 3 }] })
+        expect((await build('FROM nginx:1\nCOPY nginx.conf /etc/nginx/nginx.conf\n'))?.kind).toBe('gateway')
+    })
+
+    it('an image that turns on the Apache proxy module is a gateway', async () => {
+        const unit = await build('FROM ubuntu:20.04\nRUN apt-get install -y apache2 && \\\n    a2enmod rewrite proxy proxy_http\nCMD apache2ctl -D FOREGROUND\n')
+        expect(unit).toMatchObject({ kind: 'gateway', technology: 'Apache HTTP Server' })
+        expect((await build('FROM ubuntu:20.04\nRUN apt-get install -y apache2 && a2enmod rewrite\n'))?.kind).toBe('service')
     })
 })

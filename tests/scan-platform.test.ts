@@ -107,12 +107,12 @@ describe('platform units in a scan', () => {
         expect(web?.evidence.map((e) => e.path)).toEqual(['app/Procfile'])
     })
 
-    it('a root Procfile is named by the repo name', async () => {
+    it('a root Procfile names web by the repo and any other process by its own name', async () => {
         await put('Procfile', 'web: node server.js\nworker: node worker.js\n')
         const sheet = await scanRepo(root)
         const repoName = sheet.repo.name
         expect(sheet.units.find((u) => u.key === 'platform:.:web')?.name).toBe(repoName)
-        expect(sheet.units.find((u) => u.key === 'platform:.:worker')?.name).toBe(`${repoName}-worker`)
+        expect(sheet.units.find((u) => u.key === 'platform:.:worker')?.name).toBe('worker')
     })
 
     it('a fly.toml unit takes the folder over the Procfile web unit', async () => {
@@ -130,5 +130,26 @@ describe('platform units in a scan', () => {
         await put('svc/Procfile', 'worker: node w.js\nclock: node c.js\n')
         const result = await run()
         expect(result.takes).toEqual({ 'platform:svc:worker': ['svc'] })
+    })
+})
+
+describe('Procfile.dev and compose', () => {
+    it('reads Procfile.dev, with a process in both files as one unit', async () => {
+        await put('Procfile', 'worker: bundle exec sidekiq\n')
+        await put('Procfile.dev', '# local\nworker: bundle exec sidekiq\nvite: yarn dev\n')
+        const sheet = await scanRepo(root)
+        expect(sheet.units.map((u) => [u.key, u.name, u.state, u.evidence])).toEqual([
+            ['platform:.:vite', 'vite', 'declared', [{ path: 'Procfile.dev', start_line: 3, end_line: 3 }]],
+            ['platform:.:worker', 'worker', 'declared', [{ path: 'Procfile', start_line: 1, end_line: 1 }, { path: 'Procfile.dev', start_line: 2, end_line: 2 }]],
+        ])
+    })
+
+    it('a process the compose file beside it declares is that service', async () => {
+        await put('docker-compose.yml', 'services:\n  web:\n    image: acme/web\n')
+        await put('Procfile.dev', 'web: rails server\n')
+        const sheet = await scanRepo(root)
+        expect(sheet.units.map((u) => [u.key, u.evidence])).toEqual([
+            ['compose:web', [{ path: 'docker-compose.yml', start_line: 2, end_line: 3 }, { path: 'Procfile.dev', start_line: 1, end_line: 1 }]],
+        ])
     })
 })

@@ -126,3 +126,24 @@ describe('readHelm', () => {
         ])
     })
 })
+
+describe('a chart in a repo that deploys without it', () => {
+    const PLAIN = 'apiVersion: v2\nname: shop-chart\nversion: 0.1.0\n'
+
+    it('is observed beside a compose service or a plain workload, not declared', async () => {
+        await put('chart/Chart.yaml', PLAIN)
+        await put('docker-compose.yml', 'services:\n  web:\n    image: acme/web\n')
+        const chart = async () => (await scanRepo(root)).units.find((u) => u.key === 'helm:chart')
+        expect(await chart()).toMatchObject({ name: 'shop-chart', state: 'observed', evidence: [{ path: 'chart/Chart.yaml', start_line: 1, end_line: 3 }] })
+        await rm(path.join(root, 'docker-compose.yml'))
+        await put('k8s/web.yaml', 'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n')
+        expect((await chart())?.state).toBe('observed')
+    })
+
+    it('stays declared when only its own templates hold workloads', async () => {
+        await put('chart/Chart.yaml', PLAIN)
+        await put('chart/templates/web.yaml', TEMPLATE)
+        await put('chart/templates/plain.yaml', 'apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n')
+        expect((await scanRepo(root)).units.find((u) => u.key === 'helm:chart')?.state).toBe('declared')
+    })
+})

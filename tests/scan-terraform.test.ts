@@ -168,6 +168,8 @@ const RESOURCE_KINDS: [string, string][] = [
     ['oci_load_balancer_load_balancer', 'gateway'],
     ['oci_apigateway_gateway', 'gateway'],
     ['oci_functions_function', 'service'],
+    ['oci_nosql_table', 'database'],
+    ['oci_ons_notification_topic', 'queue'],
     ['cloudflare_worker_script', 'service'],
     ['cloudflare_workers_script', 'service'],
     ['cloudflare_r2_bucket', 'storage'],
@@ -246,5 +248,172 @@ describe('infrastructure written as a program', () => {
     it('a repo with neither adds no note', async () => {
         const sheet = await scanRepo(root)
         expect(sheet.notes).toBeUndefined()
+    })
+})
+
+describe('connections between resources', () => {
+    const read = async (text: string) => {
+        await writeFile(path.join(root, 'links.tf'), text)
+        const result = await run()
+        return result.connections.map((c) => [c.source.replace('terraform:', ''), c.target.replace('terraform:', ''), c.evidence[0]?.start_line, c.evidence[0]?.match?.token])
+    }
+
+    it('a setting of a service that refers to another resource connects them, depends_on does not', async () => {
+        const text = `resource "oci_nosql_table" "jobs" {
+  name = "jobs"
+}
+resource "oci_functions_function" "next" {
+  display_name = "next"
+}
+resource "oci_functions_function" "create" {
+  depends_on = [oci_functions_function.next.id]
+  config = {
+    "TABLE" : oci_nosql_table.jobs.name
+    # "OLD" : oci_functions_function.next.id
+    "NEXT" : oci_functions_function.next.invoke_endpoint
+    "SUBNET" : oci_core_subnet.private.id
+  }
+}
+`
+        expect(await read(text)).toEqual([
+            ['oci_functions_function.create', 'oci_nosql_table.jobs', 10, 'jobs'],
+            ['oci_functions_function.create', 'oci_functions_function.next', 12, 'next'],
+        ])
+    })
+
+    it('an event source, a subscription, a dead-letter queue and a route connect the two they name', async () => {
+        const text = `resource "aws_sqs_queue" "dlq" {}
+resource "aws_sqs_queue" "q" {
+  redrive_policy = jsonencode({
+    deadLetterTargetArn = aws_sqs_queue.dlq.arn
+  })
+}
+resource "aws_sns_topic" "t" {}
+resource "aws_lambda_function" "f" {}
+resource "aws_sns_topic_subscription" "s" {
+  topic_arn = aws_sns_topic.t.arn
+  endpoint  = aws_sqs_queue.q.arn
+}
+resource "aws_lambda_event_source_mapping" "m" {
+  event_source_arn = aws_sqs_queue.q.arn
+  function_name    = aws_lambda_function.f.arn
+}
+resource "oci_apigateway_gateway" "g" {}
+resource "oci_functions_function" "r" {}
+resource "oci_apigateway_deployment" "d" {
+  gateway_id = oci_apigateway_gateway.g.id
+  specification {
+    routes {
+      backend {
+        function_id = oci_functions_function.r.id
+      }
+    }
+  }
+}
+`
+        expect(await read(text)).toEqual([
+            ['aws_sqs_queue.q', 'aws_sqs_queue.dlq', 4, 'dlq'],
+            ['aws_sns_topic.t', 'aws_sqs_queue.q', 11, 'q'],
+            ['aws_lambda_function.f', 'aws_sqs_queue.q', 14, 'q'],
+            ['oci_apigateway_gateway.g', 'oci_functions_function.r', 24, 'r'],
+        ])
+    })
+
+    it('a topic connects to the queue it delivers to, and a function to the topic that triggers it', async () => {
+        const text = `resource "aws_sns_topic" "t" {}
+resource "aws_sqs_queue" "q" {}
+resource "aws_lambda_function" "f" {}
+resource "aws_sns_topic_subscription" "queue" {
+  topic_arn = aws_sns_topic.t.arn
+  endpoint  = aws_sqs_queue.q.arn
+}
+resource "aws_sns_topic_subscription" "function" {
+  topic_arn = aws_sns_topic.t.arn
+  endpoint  = aws_lambda_function.f.arn
+}
+`
+        expect(await read(text)).toEqual([
+            ['aws_sns_topic.t', 'aws_sqs_queue.q', 6, 'q'],
+            ['aws_lambda_function.f', 'aws_sns_topic.t', 9, 't'],
+        ])
+    })
+
+    it('a bucket connects to the queue and topic it notifies, and a function to the bucket that triggers it', async () => {
+        const text = `resource "aws_s3_bucket" "b" {}
+resource "aws_sqs_queue" "q" {}
+resource "aws_sns_topic" "t" {}
+resource "aws_lambda_function" "f" {}
+resource "aws_s3_bucket_notification" "n" {
+  bucket = aws_s3_bucket.b.id
+  lambda_function {
+    lambda_function_arn = aws_lambda_function.f.arn
+    events              = ["s3:ObjectCreated:*"]
+  }
+  queue {
+    queue_arn = aws_sqs_queue.q.arn
+  }
+  topic {
+    topic_arn = aws_sns_topic.t.arn
+  }
+}
+`
+        expect(await read(text)).toEqual([
+            ['aws_lambda_function.f', 'aws_s3_bucket.b', 6, 'b'],
+            ['aws_s3_bucket.b', 'aws_sqs_queue.q', 12, 'q'],
+            ['aws_s3_bucket.b', 'aws_sns_topic.t', 15, 't'],
+        ])
+    })
+
+    it('an Oracle events rule connects a function to the bucket that triggers it, and the bucket to a topic it notifies', async () => {
+        const text = `resource "oci_objectstorage_bucket" "b" {}
+resource "oci_functions_function" "f" {}
+resource "oci_ons_notification_topic" "t" {}
+resource "oci_events_rule" "r" {
+  condition = jsonencode({
+    data = { resourceName = oci_objectstorage_bucket.b.name }
+  })
+  actions {
+    actions {
+      action_type = "FAAS"
+      function_id = oci_functions_function.f.id
+    }
+    actions {
+      action_type = "ONS"
+      topic_id    = oci_ons_notification_topic.t.id
+    }
+  }
+}
+`
+        expect(await read(text)).toEqual([
+            ['oci_functions_function.f', 'oci_objectstorage_bucket.b', 6, 'b'],
+            ['oci_objectstorage_bucket.b', 'oci_ons_notification_topic.t', 15, 't'],
+        ])
+    })
+
+    it('a gateway connects to the function each integration routes to', async () => {
+        const text = `resource "aws_api_gateway_rest_api" "rest" {}
+resource "aws_apigatewayv2_api" "http" {}
+resource "aws_lambda_function" "f" {}
+resource "aws_api_gateway_integration" "a" {
+  rest_api_id = aws_api_gateway_rest_api.rest.id
+  uri         = aws_lambda_function.f.invoke_arn
+}
+resource "aws_apigatewayv2_integration" "b" {
+  api_id          = aws_apigatewayv2_api.http.id
+  integration_uri = aws_lambda_function.f.invoke_arn
+}
+`
+        expect(await read(text)).toEqual([
+            ['aws_api_gateway_rest_api.rest', 'aws_lambda_function.f', 6, 'f'],
+            ['aws_apigatewayv2_api.http', 'aws_lambda_function.f', 10, 'f'],
+        ])
+    })
+
+    it('a Cloudflare record names Cloudflare as an outside service', async () => {
+        await writeFile(path.join(root, 'dns.tf'), 'resource "cloudflare_record" "www" {\n  name = "www"\n}\n')
+        expect((await run()).units.find((u) => u.key === 'third-party:Cloudflare')).toMatchObject({
+            state: 'observed',
+            evidence: [{ path: 'dns.tf', start_line: 1, end_line: 1, match: { token: 'cloudflare_record', in: 'lines' } }],
+        })
     })
 })

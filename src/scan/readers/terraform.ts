@@ -3,12 +3,20 @@
  * attributes are read; variables, locals and modules are not resolved, and no `terraform`
  * process, state file or `.tfvars` file is used. A `name` or `bucket` that is a plain literal
  * gives a strong canonical key; one that is interpolated or computed gives a weak identity.
+ *
+ * A connection is stated by a reference (`type.label.attribute`) to another unit of the same folder:
+ * in the settings a service is given (`SETTINGS`), or in a resource that only ties two others
+ * together (`LINKS`: an event source, a subscription, a notification, a gateway route). The part
+ * that uses the other is the source, so a function connects to the queue, topic or bucket that
+ * triggers it. `depends_on` orders a deployment and states none. A Cloudflare resource that is not a part of its own (a DNS record, a
+ * zone) names Cloudflare as an outside service.
  */
 
 import path from 'node:path'
 
 import { canonicalKey } from '../keys.js'
-import type { ScanUnit, UnitKind } from '../types.js'
+import { thirdPartyUnit } from '../rules/third-party.js'
+import type { LineRef, ScanConnection, ScanUnit, UnitKind } from '../types.js'
 import { emptyResult, errorCode } from './reader.js'
 import type { Reader } from './reader.js'
 
@@ -47,6 +55,8 @@ const RESOURCES: Record<string, ResourceRule> = {
     oci_load_balancer_load_balancer: { kind: 'gateway', technology: 'Oracle Load Balancer', label: 'service' },
     oci_apigateway_gateway: { kind: 'gateway', technology: 'Oracle API Gateway', label: 'service' },
     oci_functions_function: { kind: 'service', technology: 'Oracle Functions', label: 'service' },
+    oci_nosql_table: { kind: 'database', technology: 'Oracle NoSQL Database', label: 'service' },
+    oci_ons_notification_topic: { kind: 'queue', technology: 'Oracle Notifications', label: 'topic' },
     cloudflare_worker_script: { kind: 'service', technology: 'Cloudflare Workers', label: 'service' },
     cloudflare_workers_script: { kind: 'service', technology: 'Cloudflare Workers', label: 'service' },
     cloudflare_r2_bucket: { kind: 'storage', technology: 'Cloudflare R2', label: 'bucket' },
@@ -74,6 +84,33 @@ const RESOURCES: Record<string, ResourceRule> = {
     azurerm_redis_cache: { kind: 'cache', technology: 'Azure Cache for Redis', label: 'service' },
 }
 
+/** The top-level arguments and blocks of a service's resource that hold the settings it runs with. */
+const SETTINGS = ['config', 'environment', 'app_settings', 'service_config', 'template']
+
+/** The resource types that are functions. */
+const FUNCTION_TYPES = ['aws_lambda_function', 'oci_functions_function']
+
+/**
+ * Arguments that refer from one unit to another: `[resource type, argument naming the source, argument
+ * naming the target]`. An argument of `null` is the resource itself. A topic or bucket is the source
+ * of a link to the queue or topic it delivers to; a link from one to a function is turned round, so
+ * that the function it triggers is the source.
+ */
+const LINKS: [type: string, from: string | null, to: string][] = [
+    ['aws_lambda_event_source_mapping', 'function_name', 'event_source_arn'],
+    ['aws_s3_bucket_notification', 'bucket', 'lambda_function'],
+    ['aws_s3_bucket_notification', 'bucket', 'queue'],
+    ['aws_s3_bucket_notification', 'bucket', 'topic'],
+    ['aws_sns_topic_subscription', 'topic_arn', 'endpoint'],
+    ['aws_sqs_queue', null, 'redrive_policy'],
+    ['aws_api_gateway_integration', 'rest_api_id', 'uri'],
+    ['aws_apigatewayv2_integration', 'api_id', 'integration_uri'],
+    ['oci_apigateway_deployment', 'gateway_id', 'specification'],
+    ['oci_events_rule', 'condition', 'actions'],
+]
+
+const REFERENCE = /\b([a-z][a-z0-9_]*)\.([A-Za-z_][\w-]*)\./g
+
 class UnbalancedError extends Error {
     line: number
     constructor(line: number) {
@@ -95,6 +132,8 @@ interface Block {
     end: number
     attrs: Map<string, { value: string; line: number }>
     headerInterpolated: boolean
+    /** References to other resources, under the top-level argument or block they are in. */
+    references: { argument: string; type: string; label: string; line: number }[]
 }
 
 /** Each line with the brace depth it starts at, tracking strings, interpolations, comments and heredocs. */
@@ -177,6 +216,7 @@ function resourceBlocks(source: string): Block[] {
     const { lines } = scanLines(source)
     const blocks: Block[] = []
     let current: Block | null = null
+    let argument = ''
     for (let n = 0; n < lines.length; n++) {
         const info = lines[n]
         if (info === undefined) continue
@@ -193,6 +233,7 @@ function resourceBlocks(source: string): Block[] {
                     end: n + 1,
                     attrs: new Map(),
                     headerInterpolated: /[$%]\{/.test(type + label),
+                    references: [],
                 }
                 // A single-line block: the attribute sits between the header's `{` and the closing `}`.
                 const rest = info.text.slice(match[0].length)
@@ -202,6 +243,12 @@ function resourceBlocks(source: string): Block[] {
         } else if (info.depth === 1) {
             const attr = /^\s*(name|bucket)\s*=\s*(.*?)\s*$/.exec(info.text)
             if (attr && !current.attrs.has(attr[1] ?? '')) current.attrs.set(attr[1] ?? '', { value: attr[2] ?? '', line: n + 1 })
+        }
+        if (current !== null && n + 1 > current.start) {
+            if (info.depth === 1) argument = /^\s*([A-Za-z_][\w-]*)/.exec(info.text)?.[1] ?? argument
+            if (!/^\s*(#|\/\/)/.test(info.text)) {
+                for (const match of info.text.matchAll(REFERENCE)) current.references.push({ argument, type: match[1] ?? '', label: match[2] ?? '', line: n + 1 })
+            }
         }
         if (current !== null) {
             const nextDepth = lines[n + 1]?.depth
@@ -225,8 +272,55 @@ function literal(value: string | undefined): string | null {
     return text === '' ? null : text
 }
 
+/** A resource block and where it is. */
+interface Located {
+    block: Block
+    path: string
+    dir: string
+}
+
+const unitKeyOf = (dir: string, type: string, label: string): string => `terraform:${dir === '.' ? '' : `${dir}/`}${type}.${label}`
+
+/** The connections the references of `blocks` state between the units in `kinds`. */
+function connectionsOf(blocks: Located[], kinds: ReadonlyMap<string, UnitKind>): ScanConnection[] {
+    const found = new Map<string, ScanConnection>()
+    for (const { block, path: file, dir } of blocks) {
+        const self = unitKeyOf(dir, block.type, block.label)
+        const within = (argument: string) =>
+            block.references
+                .filter((reference) => reference.argument === argument)
+                .map((reference) => ({ ...reference, key: unitKeyOf(dir, reference.type, reference.label) }))
+                .filter((reference) => kinds.has(reference.key))
+        const connect = (source: string, target: { key: string; label: string; line: number }) => {
+            const key = `${source}->${target.key}`
+            if (source === target.key || found.has(key)) return
+            const evidence: LineRef = { path: file, start_line: target.line, end_line: target.line, match: { token: target.label, in: 'lines' } }
+            found.set(key, { key, source, target: target.key, protocol: null, evidence: [evidence] })
+        }
+        if (kinds.get(self) === 'service') {
+            for (const argument of SETTINGS) for (const target of within(argument)) connect(self, target)
+        }
+        for (const [type, from, to] of LINKS) {
+            if (type !== block.type) continue
+            if (from === null) {
+                if (kinds.has(self)) for (const target of within(to)) connect(self, target)
+                continue
+            }
+            for (const source of within(from)) {
+                for (const target of within(to)) {
+                    const triggers = ['queue', 'storage'].includes(kinds.get(source.key) ?? '') && FUNCTION_TYPES.includes(target.type)
+                    if (triggers) connect(target.key, source)
+                    else connect(source.key, target)
+                }
+            }
+        }
+    }
+    return [...found.values()]
+}
+
 export const readTerraform: Reader = async (files, read) => {
     const result = emptyResult()
+    const located: Located[] = []
     for (const file of files) {
         if (!/\.tf$/i.test(file.path)) continue
         try {
@@ -238,9 +332,15 @@ export const readTerraform: Reader = async (files, read) => {
             const units: ScanUnit[] = []
             let uncomputable = false
             const dir = path.posix.dirname(file.path)
-            for (const block of resourceBlocks(text)) {
+            const blocks = resourceBlocks(text)
+            for (const block of blocks) {
                 const rule = RESOURCES[block.type]
-                if (rule === undefined) continue
+                if (rule === undefined) {
+                    if (block.type.startsWith('cloudflare_')) {
+                        units.push(thirdPartyUnit('Cloudflare', SOURCE, { path: file.path, start_line: block.start, end_line: block.start, match: { token: block.type, in: 'lines' } }))
+                    }
+                    continue
+                }
                 if (block.headerInterpolated) {
                     uncomputable = true
                     continue
@@ -249,7 +349,7 @@ export const readTerraform: Reader = async (files, read) => {
                 const literalValue = literal(attr?.value)
                 // `(default)` is a project's fixed default database name, not a chosen name.
                 const value = literalValue === '(default)' ? null : literalValue
-                const key = `terraform:${dir === '.' ? '' : `${dir}/`}${block.type}.${block.label}`
+                const key = unitKeyOf(dir, block.type, block.label)
                 // The citation runs from the header to the attribute that holds the name.
                 const end = value === null ? block.start : (attr?.line ?? block.start)
                 const evidence = [{ path: file.path, start_line: block.start, end_line: end }]
@@ -263,6 +363,7 @@ export const readTerraform: Reader = async (files, read) => {
             }
             if (uncomputable) result.skipped.push({ path: file.path, reason: 'unrendered' })
             result.units.push(...units)
+            located.push(...blocks.map((block) => ({ block, path: file.path, dir })))
         } catch (error) {
             if (error instanceof UnbalancedError) {
                 result.skipped.push({ path: file.path, reason: 'unparseable', line: error.line })
@@ -271,5 +372,6 @@ export const readTerraform: Reader = async (files, read) => {
             }
         }
     }
+    result.connections.push(...connectionsOf(located, new Map(result.units.map((unit) => [unit.key, unit.kind]))))
     return result
 }

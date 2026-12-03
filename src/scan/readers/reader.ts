@@ -7,6 +7,7 @@
 
 import type { ParsedYaml } from '../parsers.js'
 import type { WalkedFile } from '../walk.js'
+import { matchEnvName, matchHost, thirdPartyUnit } from '../rules/third-party.js'
 import type { ApiSpec, LineRef, ScanConnection, ScanSignal, ScanUnit, SkippedPath } from '../types.js'
 
 export interface ReaderSkipped extends SkippedPath {
@@ -148,4 +149,90 @@ export function jsonErrorLine(error: unknown, text: string): number {
     const posMatch = /position (\d+)/.exec(message)
     if (posMatch) return text.slice(0, Number(posMatch[1])).split('\n').length
     return 1
+}
+
+/** The hosts a value names: URL authorities without credentials or ports, and bare `host:port` tokens. */
+export function hostsIn(value: string): string[] {
+    const hosts: string[] = []
+    const bare = value.replace(/:\/\/((?:(?!,[a-z][\w+.-]*:\/\/)[^/?#\s])*)/gi, (_match, authority: string) => {
+        const afterCredentials = authority.slice(authority.lastIndexOf('@') + 1)
+        for (const part of afterCredentials.split(',')) {
+            const host = part.replace(/:\d*$/, '')
+            if (host !== '') hosts.push(host.toLowerCase())
+        }
+        return ' '
+    })
+    const withoutCredentials = bare.replace(/(?<![\w.%+-])[\w.%+-]+:[^\s@/,]*@/g, ' ')
+    for (const match of withoutCredentials.matchAll(/(?<![\w.@-])([A-Za-z0-9][\w.-]*):\d+/g)) {
+        if (match[1]) hosts.push(match[1].toLowerCase())
+    }
+    return hosts
+}
+
+/** A value with each `${NAME:-default}` (shell, Compose) replaced by its default; a variable with no default stays. */
+export function withDefaults(value: string): string {
+    return value.replace(/\$\{\w+:?-([^{}]*)\}/g, '$1')
+}
+
+/** One variable a deployment sets: its name, its literal value when it has one, and its lines. */
+export interface EnvEntry {
+    name: string
+    value: string | null
+    lines: LineRef
+}
+
+const HOST_VARIABLE = /(^|_)(HOSTS?|HOSTNAME|ADDR|ADDRESS|URL|URI|ENDPOINT|SERVERS?)$/i
+const CLUSTER_HOST = /^[a-z0-9-]+\.[a-z0-9-]+\.svc(\.[a-z0-9.-]+)?$/i
+
+/** A variable that says who may call the service: the hosts in its value are not ones the service uses. */
+const ALLOW_LIST_VARIABLE = /(^|[_.-])(CORS|ALLOW|ALLOWED|ALLOWLIST|WHITELIST|TRUSTED|ORIGINS?)([_.-]|$)/i
+
+/** The hosts an env entry's service uses: those `valueHosts` finds, or none when the variable is an allow list. */
+export function envHosts(entry: EnvEntry): string[] {
+    return ALLOW_LIST_VARIABLE.test(entry.name) ? [] : valueHosts(entry)
+}
+
+/** The hosts an env entry names: those in its value, or the whole value when it is a cluster host name or the variable's name says it holds a host. */
+export function valueHosts(entry: EnvEntry): string[] {
+    if (entry.value === null) return []
+    const hosts = hostsIn(entry.value)
+    const whole = entry.value.trim()
+    if (hosts.length === 0 && (CLUSTER_HOST.test(whole) || (HOST_VARIABLE.test(entry.name) && /^[a-z0-9][a-z0-9.-]*$/i.test(whole)))) return [whole.toLowerCase()]
+    return hosts
+}
+
+/**
+ * The outside services a deployment's own variables name, as units and one `https` connection each
+ * from `from`. A service is named by a variable's prefix, or by the host in its value when the
+ * variable is not an allow list. A prefix does
+ * not count when the variable is set empty, or when another of the same service's variables points
+ * at a part of this repo (`S3_ENDPOINT=http://minio:9000`), which `isLocal` tells from its hosts.
+ * Only the service's name and the variable's line are kept.
+ */
+export function envProviders(
+    source: string,
+    from: string,
+    entries: readonly EnvEntry[],
+    isLocal: (entry: EnvEntry) => boolean,
+): { units: ScanUnit[]; connections: ScanConnection[] } {
+    const local = new Set<string>()
+    for (const entry of entries) {
+        const service = matchEnvName(entry.name)
+        if (service && isLocal(entry)) local.add(service.name)
+    }
+    const units: ScanUnit[] = []
+    const connections: ScanConnection[] = []
+    for (const entry of entries) {
+        const named = entry.value === '' ? null : matchEnvName(entry.name)
+        const hosts = entry.value === null || ALLOW_LIST_VARIABLE.test(entry.name) ? [] : hostsIn(entry.value)
+        const byHost = hosts.map(matchHost).find((service) => service !== null)
+        const service = byHost ?? (named && !local.has(named.name) ? named : null)
+        if (!service) continue
+        const evidence: LineRef = { ...entry.lines, match: { token: entry.name, in: 'lines' } }
+        const unit = thirdPartyUnit(service.name, source, evidence)
+        if (units.some((known) => known.key === unit.key)) continue
+        units.push(unit)
+        connections.push({ key: `${from}->${unit.key}`, source: from, target: unit.key, protocol: 'https', evidence: [evidence] })
+    }
+    return { units, connections }
 }

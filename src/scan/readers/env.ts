@@ -3,18 +3,18 @@
  * `.env.template`). Only files `isEnvTemplate` accepts are opened, and only the name and line of
  * each assignment is kept: no value is stored.
  *
- * A name that starts with a known service prefix yields an `observed` unit keyed
- * `third-party:<service>`. A name that ends `_URL`, `_HOST`, `_ENDPOINT`, `_DSN`, `_BROKER` or
+ * A name that starts with a known service prefix, or whose value is a URL on a known service's
+ * host, yields an `observed` unit keyed `third-party:<service>`. A name that ends `_URL`, `_HOST`, `_ENDPOINT`, `_DSN`, `_BROKER` or
  * `_ADDR` and matches no service yields a signal. A line that is not blank, a comment or an
  * assignment is skipped with reason `unparseable_line`.
  */
 
 import path from 'node:path'
 
-import { matchEnvName } from '../rules/third-party.js'
+import { matchEnvName, matchHost, thirdPartyUnit } from '../rules/third-party.js'
 import type { LineRef, ScanSignal, ScanUnit } from '../types.js'
 import { isEnvTemplate } from '../walk.js'
-import { emptyResult, errorCode } from './reader.js'
+import { emptyResult, errorCode, hostsIn } from './reader.js'
 import type { Reader, ReaderResult } from './reader.js'
 
 const SOURCE = 'env'
@@ -55,7 +55,8 @@ export const readEnvNames: Reader = async (files, read) => {
                 }
                 names.add(name)
                 const ref: LineRef = { path: file.path, start_line: index + 1, end_line: index + 1 }
-                const service = matchEnvName(name)
+                const value = raw.slice(match[0].length).trim().replace(/^["']|["']$/g, '')
+                const service = matchEnvName(name) ?? hostsIn(value).map(matchHost).find((found) => found !== null)
                 if (service) {
                     const key = `third-party:${service.name}`
                     // The variable name is what matched the service; the citation is checked against it.
@@ -63,17 +64,7 @@ export const readEnvNames: Reader = async (files, read) => {
                     const existing = units.get(key)
                     if (existing) existing.evidence.push(cited)
                     else {
-                        units.set(key, {
-                            key,
-                            canonical_key: key,
-                            identity: 'strong',
-                            kind: 'external',
-                            name: service.name,
-                            technology: null,
-                            state: 'observed',
-                            source: SOURCE,
-                            evidence: [cited],
-                        })
+                        units.set(key, thirdPartyUnit(service.name, SOURCE, cited))
                     }
                     return
                 }

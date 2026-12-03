@@ -241,7 +241,7 @@ describe('Spring in the scan', () => {
             ['manifest:auth', 'service', 'Spring Cloud OAuth2'],
             ['manifest:config', 'service', 'Spring Cloud Config Server'],
             ['manifest:discovery', 'service', 'Spring Cloud Eureka Server'],
-            ['manifest:gateway', 'service', 'Spring Cloud Zuul'],
+            ['manifest:gateway', 'gateway', 'Spring Cloud Zuul'],
         ])
     })
 
@@ -260,5 +260,78 @@ describe('Spring in the scan', () => {
         const sheet = await scanRepo(root)
         expect(sheet.units.filter((u) => u.name === 'orders-db').map((u) => u.key)).toEqual(['compose:orders-db'])
         expect(sheet.connections.map((c) => [c.source, c.target])).toEqual([['manifest:orders', 'compose:orders-db']])
+    })
+})
+
+describe('connections between Spring modules', () => {
+    const module = async (dir: string, name: string, config: string, file = 'application.yml') => {
+        await put(`${dir}/pom.xml`, pom(dir, 'spring-boot-starter-web'))
+        await put(`${dir}/src/main/resources/${file}`, `spring.application.name: ${name}\n${config}`)
+    }
+    const links = (result: Awaited<ReturnType<typeof run>>) => result.connections.map((c) => [c.source, c.target, c.evidence[0]?.path, c.evidence[0]?.start_line, c.evidence[0]?.match?.token])
+
+    it('a localhost URL is the one module on that port', async () => {
+        await module('discovery', 'discovery', 'server.port: 8761\n')
+        await module('cart', 'cart', 'server.port: ${PORT:8080}\nzone: ${ZONE:http://localhost:8761/eureka/}\nself: http://localhost:8080\nother: http://localhost:9999\n')
+        expect(links(await run())).toEqual([['manifest:cart', 'manifest:discovery', 'cart/src/main/resources/application.yml', 3, '8761']])
+        await module('second', 'second', 'server.port: 8761\n')
+        expect(links(await run())).toEqual([])
+    })
+
+    it('reads bootstrap files and a config server import', async () => {
+        await module('config', 'config-server', 'server.port: 8888\n')
+        await module('a', 'a', 'spring.cloud.config.uri: http://localhost:8888\n', 'bootstrap.yml')
+        await module('b', 'b', 'spring.config.import: optional:configserver:http://config-server:8888\n')
+        expect(links(await run())).toEqual([
+            ['manifest:a', 'manifest:config', 'a/src/main/resources/bootstrap.yml', 2, '8888'],
+            ['manifest:b', 'manifest:config', 'b/src/main/resources/application.yml', 2, 'config-server'],
+        ])
+    })
+
+    it('a service id, a host key and a broker list name the part they reach', async () => {
+        await module('orders', 'Order-Service', '')
+        await module('edge', 'edge', 'zuul.routes.one.serviceId: order-service\nspring.rabbitmq.host: rabbit\nspring.kafka.bootstrap-servers: kafka-1:9092,kafka-2:9092\nspring.redis.host: localhost\n')
+        expect(links(await run()).map((l) => [l[1], l[3]])).toEqual([
+            ['manifest:orders', 2],
+            ['name:rabbit', 3],
+            ['name:kafka-1', 4],
+            ['name:kafka-2', 4],
+        ])
+    })
+
+    it('a gateway route connects to a module whose pom names the Spring MVC starter', async () => {
+        await module('edge', 'edge', 'spring.cloud.gateway.routes[0].uri: lb://vets\n')
+        await put('vets-module/pom.xml', pom('vets-module', 'spring-boot-starter-webmvc'))
+        await put('vets-module/src/main/resources/application.yml', 'spring.application.name: vets\n')
+        const sheet = await scanRepo(root)
+        expect(sheet.units.find((u) => u.key === 'manifest:vets-module')).toMatchObject({ kind: 'service', technology: 'Spring Boot' })
+        expect(sheet.connections).toMatchObject([
+            { source: 'manifest:edge', target: 'manifest:vets-module', evidence: [{ path: 'edge/src/main/resources/application.yml', start_line: 2, match: { token: 'vets' } }] },
+        ])
+    })
+
+    it('a config server repository or a mail host names an outside service', async () => {
+        await module('config', 'config', 'spring.cloud.config.server.git.uri: https://github.com/acme/settings\ninfo.url: https://github.com/acme/app\n')
+        await module('mailer', 'mailer', 'spring.mail.host: smtp.gmail.com\n')
+        const result = await run()
+        expect(result.units.map((u) => [u.key, u.state])).toEqual([['third-party:GitHub', 'observed'], ['third-party:Gmail SMTP', 'observed']])
+        expect(links(result)).toEqual([
+            ['manifest:config', 'third-party:GitHub', 'config/src/main/resources/application.yml', 2, 'github.com'],
+            ['manifest:mailer', 'third-party:Gmail SMTP', 'mailer/src/main/resources/application.yml', 2, 'smtp.gmail.com'],
+        ])
+    })
+
+    it('a file a config server serves belongs to the application it is named after, and its application.yml to all of them', async () => {
+        await module('config', 'config', 'spring.cloud.config.server.native.search-locations: classpath:/shared\n')
+        await module('orders', 'orders', '', 'bootstrap.yml')
+        await module('billing', 'billing', '', 'bootstrap.yml')
+        await put('config/src/main/resources/shared/orders.yml', 'spring.data.mongodb.host: orders-db\n')
+        await put('config/src/main/resources/shared/billing.yml', 'server.port: 7000\n')
+        await put('config/src/main/resources/shared/application.yml', 'zone: http://registry:8761\n')
+        expect(links(await run()).map((l) => l.slice(0, 4))).toEqual([
+            ['manifest:orders', 'name:orders-db', 'config/src/main/resources/shared/orders.yml', 1],
+            ['manifest:billing', 'name:registry', 'config/src/main/resources/shared/application.yml', 1],
+            ['manifest:orders', 'name:registry', 'config/src/main/resources/shared/application.yml', 1],
+        ])
     })
 })

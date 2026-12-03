@@ -375,3 +375,107 @@ describe('scanRepo on serverless files', () => {
         expect(sheet.connections.filter((c) => c.source === unit('Handler')?.key)).toHaveLength(4)
     })
 })
+
+describe('what a SAM template refers to', () => {
+    const TEMPLATE = `AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Resources:
+  Uploads:
+    Type: AWS::S3::Bucket
+  Events:
+    Type: AWS::SNS::Topic
+  Jobs:
+    Type: AWS::SQS::Queue
+    Properties:
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt Dead.Arn
+  Dead:
+    Type: AWS::SQS::Queue
+  Scores:
+    Type: AWS::Serverless::SimpleTable
+  Deliver:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref Events
+      Endpoint: !GetAtt Jobs.Arn
+  Score:
+    Type: AWS::Serverless::Function
+    Properties:
+      Tracing: Active
+      Policies:
+        - Statement:
+            - Action: s3:GetObject
+              Resource: !Sub 'arn:aws:s3:::\${Uploads}/*'
+            - Action: [comprehend:DetectSentiment]
+              Resource: '*'
+      Environment:
+        Variables:
+          TABLE: !Ref Scores
+          LEVEL: !Ref LogLevel
+`
+
+    it('connects a function, a topic and a queue to what they name, each cited at its line', async () => {
+        await put('template.yaml', TEMPLATE)
+        const result = await run()
+        const short = (key: string) => key.replace('serverless:template.yaml:Resources.', '')
+        expect(result.connections.map((c) => [short(c.source), short(c.target), c.evidence[0]?.start_line, c.evidence[0]?.match?.token])).toEqual([
+            ['Jobs', 'Dead', 12, 'Dead'],
+            ['Events', 'Jobs', 21, 'Jobs'],
+            ['Score', 'Scores', 34, 'Scores'],
+            ['Score', 'Uploads', 29, 'Uploads'],
+            ['Score', 'third-party:AWS X-Ray', 25, 'Active'],
+            ['Score', 'third-party:Amazon Comprehend', 30, 'comprehend:DetectSentiment'],
+        ])
+        expect(result.units.find((u) => u.name === 'Scores')).toMatchObject({ kind: 'database', technology: 'Amazon DynamoDB', evidence: [{ start_line: 15, end_line: 16 }] })
+        expect(result.units.filter((u) => u.kind === 'external').map((u) => u.state)).toEqual(['observed', 'observed'])
+    })
+
+    it('a topic or bucket connects to the queue or topic it delivers to, and a function to the topic or bucket that triggers it', async () => {
+        const text = `AWSTemplateFormatVersion: '2010-09-09'
+Resources:
+  Work:
+    Type: AWS::SQS::Queue
+  Handler:
+    Type: AWS::Lambda::Function
+  Inline:
+    Type: AWS::SNS::Topic
+    Properties:
+      Subscription:
+        - Protocol: sqs
+          Endpoint: !GetAtt Work.Arn
+        - Protocol: lambda
+          Endpoint: !GetAtt Handler.Arn
+  Plain:
+    Type: AWS::SNS::Topic
+  Deliver:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref Plain
+      Protocol: lambda
+      Endpoint: !GetAtt Handler.Arn
+  Files:
+    Type: AWS::S3::Bucket
+    Properties:
+      NotificationConfiguration:
+        LambdaConfigurations:
+          - Event: s3:ObjectCreated:*
+            Function: !GetAtt Handler.Arn
+        QueueConfigurations:
+          - Event: s3:ObjectCreated:*
+            Queue: !GetAtt Work.Arn
+        TopicConfigurations:
+          - Event: s3:ObjectRemoved:*
+            Topic: !Ref Plain
+`
+        await put('template.yaml', text)
+        const short = (key: string) => key.replace('serverless:template.yaml:Resources.', '')
+        expect((await run()).connections.map((c) => [short(c.source), short(c.target), c.evidence[0]?.start_line, c.evidence[0]?.match?.token])).toEqual([
+            ['Inline', 'Work', 12, 'Work'],
+            ['Handler', 'Inline', 14, 'Handler'],
+            ['Handler', 'Plain', 22, 'Handler'],
+            ['Handler', 'Files', 29, 'Handler'],
+            ['Files', 'Work', 32, 'Work'],
+            ['Files', 'Plain', 35, 'Plain'],
+        ])
+    })
+})

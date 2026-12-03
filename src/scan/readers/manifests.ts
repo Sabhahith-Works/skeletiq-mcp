@@ -18,12 +18,13 @@
  * members are read from their own Cargo.toml; a `.csproj` is named after its file, and its
  * project `Sdk` and `PackageReference`/`FrameworkReference` names are its dependencies.
  * Lockfiles are not read.
+ * A unit that depends on a gateway library (Spring Cloud Gateway, Zuul, YARP) is a `gateway`, not a `service`.
  */
 
 import path from 'node:path'
 
 import { ParseError, parseToml } from '../parsers.js'
-import { classifyDependency, frameworkFor, normalizeDependencyName } from '../rules/technologies.js'
+import { classifyDependency, frameworkFor, isGatewayTechnology, normalizeDependencyName } from '../rules/technologies.js'
 import type { Ecosystem } from '../rules/technologies.js'
 import { matchDependency } from '../rules/third-party.js'
 import type { LineRef, ScanSignal, ScanUnit } from '../types.js'
@@ -513,7 +514,8 @@ export const readManifests: Reader = async (files, read) => {
                 const framework = frameworkFor(manifest.ecosystem, dep.name)
                 if (framework) {
                     frameworkFound = true
-                    state.technology ??= framework
+                    // A gateway is built on a web framework, so it names the part whichever is listed first.
+                    if (state.technology === null || (isGatewayTechnology(framework) && !isGatewayTechnology(state.technology))) state.technology = framework
                     state.evidence.push(ref(manifest.rel, dep.line, dep.name))
                 }
             }
@@ -570,7 +572,7 @@ export const readManifests: Reader = async (files, read) => {
             key,
             canonical_key: key,
             identity: 'weak',
-            kind: 'service',
+            kind: state.technology !== null && isGatewayTechnology(state.technology) ? 'gateway' : 'service',
             name: state.name ?? (dir === '.' ? 'root' : path.posix.basename(dir)),
             technology: state.technology,
             state: 'declared',

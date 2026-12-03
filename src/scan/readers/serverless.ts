@@ -3,15 +3,21 @@
  * service; queues, topics, tables, buckets and the other resources a template declares are units.
  * A function triggered by a resource the template names gets a declared connection from the
  * function to that resource. A trigger the template does not tie to one of its resources is a
- * signal only. CDK, Pulumi and Terraform-defined functions are not read here.
+ * signal only. In a SAM or CloudFormation template a function is also connected to each resource its
+ * environment variables or its access policies refer to, and to the topic or bucket whose
+ * subscription or notification names it, as for a trigger. A topic is connected to the queue it
+ * delivers to, a queue to its dead-letter queue and a bucket to the topic or queue it notifies.
+ * Turned-on tracing connects a function to AWS X-Ray, and a policy action of a hosted API
+ * (`comprehend:...`) to that API. CDK, Pulumi and Terraform-defined functions are not read here.
  */
 
 import path from 'node:path'
 
 import { ParseError, parseYamlDocuments } from '../parsers.js'
 import type { ParsedYaml } from '../parsers.js'
+import { thirdPartyUnit } from '../rules/third-party.js'
 import type { LineRef, ScanConnection, ScanSignal, ScanUnit, UnitKind } from '../types.js'
-import { emptyResult, errorCode, isRecord, keyedLines } from './reader.js'
+import { emptyResult, errorCode, isRecord, keyedLines, wholeToken } from './reader.js'
 import type { Reader, ReaderResult } from './reader.js'
 
 const SOURCE = 'serverless'
@@ -31,6 +37,7 @@ const RESOURCE_TYPES: Record<string, TypeRule> = {
     'AWS::SQS::Queue': { kind: 'queue', technology: 'Amazon SQS', nameProperty: 'QueueName' },
     'AWS::SNS::Topic': { kind: 'queue', technology: 'Amazon SNS', nameProperty: 'TopicName' },
     'AWS::DynamoDB::Table': { kind: 'database', technology: 'Amazon DynamoDB', nameProperty: 'TableName' },
+    'AWS::Serverless::SimpleTable': { kind: 'database', technology: 'Amazon DynamoDB', nameProperty: 'TableName' },
     'AWS::RDS::DBInstance': { kind: 'database', technology: 'Amazon RDS', nameProperty: 'DBInstanceIdentifier' },
     'AWS::RDS::DBCluster': { kind: 'database', technology: 'Amazon Aurora', nameProperty: 'DBClusterIdentifier' },
     'AWS::S3::Bucket': { kind: 'storage', technology: 'Amazon S3', nameProperty: 'BucketName' },
@@ -42,6 +49,11 @@ const ELASTICACHE: TypeRule = { kind: 'cache', technology: 'Amazon ElastiCache' 
 
 /** SAM event type to the property that names the event's source resource. */
 const SAM_EVENT_SOURCE: Record<string, string> = { SQS: 'Queue', SNS: 'Topic', S3: 'Bucket', DynamoDB: 'Stream' }
+
+/** The prefix of an IAM action that belongs to one hosted API, to the service it names. */
+const ACTION_PROVIDERS: Record<string, string> = { xray: 'AWS X-Ray', comprehend: 'Amazon Comprehend' }
+
+const FUNCTION_TYPES = ['AWS::Serverless::Function', 'AWS::Lambda::Function']
 
 const SERVERLESS_EVENTS = ['sqs', 'sns', 's3', 'stream']
 
@@ -66,6 +78,29 @@ function referencedId(value: unknown): string | null {
     const getAtt = value['Fn::GetAtt']
     if (Array.isArray(getAtt) && typeof getAtt[0] === 'string') return getAtt[0]
     return null
+}
+
+/** Every logical id a value refers to, at any depth: `Ref`, `Fn::GetAtt` and the `${Id}` of `Fn::Sub`. */
+function referencedIds(value: unknown): string[] {
+    if (Array.isArray(value)) return value.flatMap(referencedIds)
+    if (!isRecord(value)) return []
+    const id = referencedId(value)
+    if (id !== null) return [id]
+    const ids: string[] = []
+    for (const [key, item] of Object.entries(value)) {
+        const text = key !== 'Fn::Sub' ? null : Array.isArray(item) ? item[0] : item
+        if (typeof text === 'string') for (const match of text.matchAll(/\$\{([A-Za-z0-9]+)(?:\.[^}]*)?\}/g)) ids.push(match[1] ?? '')
+        ids.push(...referencedIds(item))
+    }
+    return ids
+}
+
+/** The actions an IAM policy value lists, at any depth. */
+function actionsOf(value: unknown): string[] {
+    if (Array.isArray(value)) return value.flatMap(actionsOf)
+    if (!isRecord(value)) return []
+    const own = [value.Action].flat().filter((action): action is string => typeof action === 'string')
+    return [...own, ...Object.values(value).flatMap(actionsOf)]
 }
 
 /** The value as a name, or null when it is empty, not a string, or holds a `${...}` expression. */
@@ -117,6 +152,13 @@ class Collector {
         this.result.connections.push(connection)
     }
 
+    /** An outside service and the connection to it. */
+    provider(from: string, name: string, evidence: LineRef, token: string): void {
+        const unit = thirdPartyUnit(name, SOURCE, { ...evidence, match: { token, in: 'lines' } })
+        this.result.units.push(unit)
+        this.connect(from, unit.key, evidence, token)
+    }
+
     signal(from: string, name: string, evidence: LineRef): void {
         const key = `signal:${from}:${name}`
         if (this.seen.has(key)) return
@@ -160,6 +202,60 @@ function readSamEvents(collector: Collector, resources: Record<string, unknown>,
             const targetKey = target === null ? undefined : keyOf.get(target)
             if (targetKey && target !== null) collector.connect(from, targetKey, evidence, target)
             else collector.signal(from, `${event.Type}:${eventName}`, evidence)
+        }
+    }
+}
+
+/** The line of the first of `lines` (inclusive span) that holds `token` as a whole word, or the span itself. */
+function lineOfToken(textLines: string[], span: LineRef, token: string): LineRef {
+    const pattern = wholeToken(token)
+    for (let line = span.start_line; line <= span.end_line; line++) {
+        if (pattern.test(textLines[line - 1] ?? '')) return { path: span.path, start_line: line, end_line: line }
+    }
+    return span
+}
+
+/** The connections a template states outside a function's events. A function that a topic or bucket names as its receiver is the source of that connection. */
+function readReferences(collector: Collector, textLines: string[], resources: Record<string, unknown>, keyOf: Map<string, string>): void {
+    const isFunction = (id: string): boolean => {
+        const body = resources[id]
+        return isRecord(body) && FUNCTION_TYPES.includes(String(body.Type))
+    }
+    for (const [id, body] of Object.entries(resources)) {
+        if (!isRecord(body) || !isRecord(body.Properties)) continue
+        const properties = body.Properties
+        const connectAll = (from: string | undefined, keys: string[], delivers = false) => {
+            if (!from) return
+            let value: unknown = properties
+            for (const key of keys) value = isRecord(value) ? value[key] : undefined
+            for (const target of referencedIds(value)) {
+                const to = keyOf.get(target)
+                if (!to || to === from) continue
+                const evidence = lineOfToken(textLines, collector.lines(['Resources', id, 'Properties', ...keys]), target)
+                if (delivers && isFunction(target)) collector.connect(to, from, evidence, target)
+                else collector.connect(from, to, evidence, target)
+            }
+        }
+        const from = keyOf.get(id)
+        if (from && isFunction(id)) {
+            connectAll(from, ['Environment', 'Variables'])
+            connectAll(from, ['Policies'])
+            const provider = (name: string, keys: string[], token: string) =>
+                collector.provider(from, name, lineOfToken(textLines, collector.lines(['Resources', id, 'Properties', ...keys]), token), token)
+            if (properties.Tracing === 'Active') provider('AWS X-Ray', ['Tracing'], 'Active')
+            for (const action of actionsOf(properties.Policies)) {
+                const name = ACTION_PROVIDERS[action.split(':')[0]?.toLowerCase() ?? '']
+                if (name !== undefined) provider(name, ['Policies'], action)
+            }
+        } else if (body.Type === 'AWS::SNS::Subscription') {
+            const topic = referencedId(properties.TopicArn)
+            if (topic !== null) connectAll(keyOf.get(topic), ['Endpoint'], true)
+        } else if (body.Type === 'AWS::SNS::Topic') {
+            connectAll(from, ['Subscription'], true)
+        } else if (body.Type === 'AWS::SQS::Queue') {
+            connectAll(from, ['RedrivePolicy'])
+        } else if (body.Type === 'AWS::S3::Bucket') {
+            connectAll(from, ['NotificationConfiguration'], true)
         }
     }
 }
@@ -263,6 +359,7 @@ export const readServerless: Reader = async (files, read) => {
                     if (!resources) continue
                     const keyOf = readResources(collector, file.path, resources, ['Resources'])
                     readSamEvents(collector, resources, keyOf)
+                    readReferences(collector, textLines, resources, keyOf)
                 } else if (isServerlessName) {
                     const service = nameOf(value.service)
                     if (service === null || (!isRecord(value.functions) && !isRecord(value.provider))) continue

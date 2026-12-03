@@ -1,7 +1,7 @@
 /**
- * Reads Spring configuration files: `application.yml`, `application.yaml` and
- * `application.properties`, with profile variants (`application-<profile>.yml`). Files under a
- * `src/test/` folder are not read.
+ * Reads Spring configuration files: `application` and `bootstrap` with `.yml`, `.yaml` or
+ * `.properties`, with profile variants (`application-<profile>.yml`). Files under a `src/test/`
+ * folder are not read.
  *
  * - A datasource JDBC URL (a key under `datasource` whose value starts with `jdbc:`) is a
  *   `database` unit, keyed `spring:<name>`. It is named after the URL's host when the host is a
@@ -9,13 +9,21 @@
  *   (H2, HSQLDB, Derby, SQLite, Testcontainers) are not stores.
  * - A Zipkin base URL (`spring.zipkin.base-url`, `management.zipkin.tracing.endpoint`) is a
  *   `service` unit, named after a bare host or else `zipkin-server`.
- * - Any other URL value whose host is a bare name is a connection to the unit of that name: the
- *   module whose `spring.application.name` it is, or else the target `name:<host>`, which the scan
- *   resolves against unit names after merging.
+ * - Any other value that names a bare host is a connection to the unit of that name: the module
+ *   whose `spring.application.name` it is, or else the target `name:<host>`, which the scan
+ *   resolves against unit names after merging. A host is the one in a URL, the value of a `host`
+ *   or `service-id` key, or each `host[:port]` of a broker list.
+ * - A URL on `localhost` is a connection to the one other module whose `server.port` is its port.
+ * - A URL or mail host that belongs to a known outside service is an `observed` unit for it and a
+ *   connection to it. A code host (GitHub, GitLab) counts only as a config server's Git repository.
  *
  * A file's module is the deepest folder holding it that has a `pom.xml` or `build.gradle(.kts)`;
- * connections start from that module's unit (`manifest:<dir>`). A value holding a placeholder
- * (`${...}`) gives nothing. Only host names are kept, never a full URL.
+ * connections start from that module's unit (`manifest:<dir>`). A config server that serves files
+ * from its own resources (`search-locations: classpath:/shared`) holds the settings of other
+ * applications there: `<application name>.yml` belongs to that application's module, and
+ * `application.yml` to every module that has a file beside it. A value that holds a placeholder
+ * makes no store or server. For a connection it is read with each `${NAME:default}` as its default;
+ * one with any other placeholder gives nothing. Only host names are kept, never a full URL.
  */
 
 import path from 'node:path'
@@ -23,13 +31,18 @@ import path from 'node:path'
 import { ParseError, parseYamlDocuments } from '../parsers.js'
 import { normalizeName } from '../keys.js'
 import type { LineRef, ScanConnection, ScanUnit, UnitKind } from '../types.js'
+import { matchHost, thirdPartyUnit } from '../rules/third-party.js'
 import { NAMED_TARGET_PREFIX, deepestHolder, emptyResult, errorCode, isRecord, wholeToken } from './reader.js'
 import type { Reader, ReaderResult } from './reader.js'
 
 const SOURCE = 'spring'
-const CONFIG_FILE = /^application(-[^/]+)?\.(ya?ml|properties)$/i
+const CONFIG_FILE = /^(application|bootstrap)(-[^/]+)?\.(ya?ml|properties)$/i
+const SERVED_FILE = /^(.+?)\.(ya?ml|properties)$/i
 const MODULE_MANIFEST = /^(pom\.xml|build\.gradle(\.kts)?)$/i
 const URL_VALUE = /^([a-z][a-z0-9+.-]*):\/\/([^/?#\s,]*)/i
+/** What a `spring.config.import` value says before its URL. */
+const CONFIG_IMPORT = /^(optional:)?configserver:/i
+const CODE_HOSTS = /^(github|gitlab)\.com$/i
 const JDBC_VALUE = /^jdbc:([a-z0-9]+):(.*)$/i
 
 /** JDBC engines that run inside the application or a test, so they are not stores. */
@@ -50,6 +63,11 @@ const SERVER_KEYS: Record<string, { name: string; kind: UnitKind; technology: st
     'management.zipkin.tracing.endpoint': { name: 'zipkin-server', kind: 'service', technology: 'Zipkin', token: 'zipkin' },
 }
 
+/** The last part of a key, lower-cased with `-` and `_` removed, whose value is a host or an application name. */
+const HOST_KEYS = new Set(['host', 'serviceid'])
+/** The last part of a key whose value is a list of `host[:port]`. */
+const HOST_LIST_KEYS = new Set(['brokers', 'bootstrapservers', 'zknodes'])
+
 /** Whether a walked path is a Spring configuration file the reader reads. */
 export function isSpringConfig(rel: string): boolean {
     return CONFIG_FILE.test(path.posix.basename(rel)) && !/(^|\/)src\/test\//.test(rel)
@@ -62,6 +80,8 @@ interface Entry {
     line: number
     /** The value's last line: past `line` when a `.properties` value continues on the next lines. */
     end: number
+    /** Whether the value holds a placeholder, with a default or not. */
+    placeholder?: boolean
 }
 
 /** A key as Spring's relaxed binding compares it: lower-cased, `-` and `_` removed. */
@@ -73,9 +93,9 @@ function yamlEntries(text: string): Entry[] {
     const entries: Entry[] = []
     for (const doc of parseYamlDocuments(text)) {
         const visit = (value: unknown, keyPath: (string | number)[]): void => {
-            if (typeof value === 'string') {
+            if (typeof value === 'string' || typeof value === 'number') {
                 const at = doc.linesOf(keyPath)
-                if (at) entries.push({ key: keyPath.join('.'), value, line: at.start_line, end: at.start_line })
+                if (at) entries.push({ key: keyPath.join('.'), value: String(value), line: at.start_line, end: at.start_line })
             } else if (Array.isArray(value)) {
                 value.forEach((item, index) => visit(item, [...keyPath, index]))
             } else if (isRecord(value)) {
@@ -148,6 +168,16 @@ function urlHost(authority: string): string {
     return noUser.split(':', 1)[0] ?? ''
 }
 
+/** The port of a URL's authority, or null when it states none. */
+function urlPort(authority: string): string | null {
+    return /:(\d+)$/.exec(authority)?.[1] ?? null
+}
+
+/** A value with each `${NAME:default}` replaced by its default; a placeholder with none stays. */
+function withDefault(value: string): string {
+    return value.replace(/\$\{[^{}:]+:([^{}]*)\}/g, '$1')
+}
+
 /** The host a JDBC URL connects to, or '' when the URL names none. */
 function jdbcHost(rest: string): string {
     const match = /(?:\/\/|@\/\/|@)([^/:;?,()\s]+)/.exec(rest)
@@ -171,6 +201,14 @@ function parse(rel: string, text: string): Entry[] {
     return /\.properties$/i.test(rel) ? propertiesEntries(text) : yamlEntries(text)
 }
 
+interface ParsedConfig {
+    path: string
+    entries: Entry[]
+    lines: string[]
+    /** The module folders whose application reads this file. */
+    modules: string[]
+}
+
 export const readSpringConfig: Reader = async (files, read) => {
     const result: ReaderResult = emptyResult()
     const manifests = files.filter((f) => MODULE_MANIFEST.test(path.posix.basename(f.path)))
@@ -178,32 +216,67 @@ export const readSpringConfig: Reader = async (files, read) => {
     const configs = files.filter((f) => isSpringConfig(f.path)).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
 
     // First pass: parse every file and learn which module each application name belongs to.
-    const parsed: { path: string; entries: Entry[]; lines: string[]; module: string | null }[] = []
+    const parsed: ParsedConfig[] = []
     const moduleByAppName = new Map<string, string>()
-    for (const file of configs) {
-        const text = await read(file.path)
+    const parseFile = async (rel: string, modules: string[]): Promise<ParsedConfig | null> => {
+        const text = await read(rel)
         if (text === null) {
-            result.skipped.push({ path: file.path, reason: 'unreadable' })
-            continue
+            result.skipped.push({ path: rel, reason: 'unreadable' })
+            return null
         }
-        let entries: Entry[]
         try {
-            entries = parse(file.path, text)
+            const entries = parse(rel, text).map((entry) => ({ ...entry, value: withDefault(entry.value), placeholder: entry.value.includes('${') }))
+            return { path: rel, entries, lines: text.split('\n'), modules }
         } catch (error) {
-            if (error instanceof ParseError) {
-                result.skipped.push({ path: file.path, reason: 'unparseable', line: error.line })
-                continue
-            }
-            result.skipped.push({ path: file.path, reason: 'reader_failed', code: errorCode(error) })
-            continue
+            if (error instanceof ParseError) result.skipped.push({ path: rel, reason: 'unparseable', line: error.line })
+            else result.skipped.push({ path: rel, reason: 'reader_failed', code: errorCode(error) })
+            return null
         }
+    }
+    /** The folders a config server serves its applications' files from. */
+    const servedDirs = new Set<string>()
+    const found: ParsedConfig[] = []
+    for (const file of configs) {
         const module = deepestHolder(moduleDirs, file.path)
-        parsed.push({ path: file.path, entries, lines: text.split('\n'), module })
+        const config = await parseFile(file.path, module === null ? [] : [module])
+        if (config === null) continue
+        found.push(config)
         if (module === null) continue
-        for (const entry of entries) {
+        for (const entry of config.entries) {
+            if (/\.native\.searchlocations(\.\d+)?$/.test(relaxed(entry.key))) {
+                for (const location of entry.value.split(',')) {
+                    const folder = /^\s*classpath:\/?([\w./-]+?)\/?\s*$/i.exec(location)?.[1]
+                    if (folder !== undefined) servedDirs.add(path.posix.normalize(path.posix.join(path.posix.dirname(file.path), folder)))
+                }
+            }
             if (relaxed(entry.key) !== 'spring.application.name' || entry.value.includes('${')) continue
             const name = normalizeName(entry.value)
             if (name !== '' && !moduleByAppName.has(name)) moduleByAppName.set(name, module)
+        }
+    }
+
+    parsed.push(...found.filter((config) => !servedDirs.has(path.posix.dirname(config.path))))
+    for (const dir of [...servedDirs].sort()) {
+        const served = files.filter((file) => path.posix.dirname(file.path) === dir).map((file) => file.path)
+        const byFile = new Map<string, string>()
+        for (const rel of served.sort()) {
+            const name = SERVED_FILE.exec(path.posix.basename(rel))?.[1]
+            const module = name === undefined || /^(application|bootstrap)$/i.test(name) ? undefined : moduleByAppName.get(normalizeName(name))
+            if (module !== undefined) byFile.set(rel, module)
+        }
+        const everyModule = [...new Set(byFile.values())].sort()
+        for (const [rel, module] of byFile) {
+            const config = await parseFile(rel, [module])
+            if (config !== null) parsed.push(config)
+        }
+        for (const config of found) if (path.posix.dirname(config.path) === dir) parsed.push({ ...config, modules: everyModule })
+    }
+
+    const modulesByPort = new Map<string, Set<string>>()
+    for (const { entries, modules } of parsed) {
+        for (const entry of entries) {
+            if (modules.length !== 1 || relaxed(entry.key) !== 'server.port') continue
+            modulesByPort.set(entry.value.trim(), (modulesByPort.get(entry.value.trim()) ?? new Set()).add(modules[0] as string))
         }
     }
 
@@ -212,15 +285,30 @@ export const readSpringConfig: Reader = async (files, read) => {
         const units: ScanUnit[] = []
         const connections: ScanConnection[] = []
         try {
-            const source = file.module === null ? null : `manifest:${file.module}`
             const own = new Set<string>()
-            if (file.module !== null) {
-                own.add(normalizeName(path.posix.basename(file.module)))
-                for (const [name, dir] of moduleByAppName) if (dir === file.module) own.add(name)
+            const onlyModule = file.modules.length === 1 ? file.modules[0] : undefined
+            if (onlyModule !== undefined) {
+                own.add(normalizeName(path.posix.basename(onlyModule)))
+                for (const [name, dir] of moduleByAppName) if (dir === onlyModule) own.add(name)
             }
-            const connect = (target: string, evidence: LineRef) => {
-                if (source === null) return
-                connections.push({ key: `${source}->${target}`, source, target, protocol: null, evidence: [evidence] })
+            const connect = (target: string, evidence: LineRef, protocol: string | null = null) => {
+                for (const module of file.modules) {
+                    const source = `manifest:${module}`
+                    if (target !== source) connections.push({ key: `${source}->${target}`, source, target, protocol, evidence: [evidence] })
+                }
+            }
+            /** Connects to the module with that application name, or to the unit with that name. */
+            const connectHost = (host: string, evidence: LineRef) => {
+                if (own.has(normalizeName(host))) return
+                const dir = moduleByAppName.get(normalizeName(host))
+                connect(dir !== undefined ? `manifest:${dir}` : `${NAMED_TARGET_PREFIX}${host}`, { ...evidence, match: { token: host, in: 'lines' } })
+            }
+            const connectProvider = (host: string, evidence: LineRef) => {
+                const service = matchHost(host)
+                if (service === null || file.modules.length === 0) return
+                const unit = thirdPartyUnit(service.name, SOURCE, { ...evidence, match: { token: host, in: 'lines' } })
+                units.push(unit)
+                connect(unit.key, unit.evidence[0] as LineRef, 'https')
             }
             const addUnit = (key: string, name: string, kind: UnitKind, technology: string | null, evidence: LineRef) => {
                 units.push({
@@ -244,6 +332,7 @@ export const readSpringConfig: Reader = async (files, read) => {
 
                 const jdbc = JDBC_VALUE.exec(value)
                 if (jdbc) {
+                    if (entry.placeholder) continue
                     if (!key.split('.').some((part) => part.endsWith('datasource'))) continue
                     const engine = (jdbc[1] ?? '').toLowerCase()
                     if (EMBEDDED_ENGINES.has(engine)) continue
@@ -254,11 +343,24 @@ export const readSpringConfig: Reader = async (files, read) => {
                     continue
                 }
 
+                const lastKey = key.split('.').pop() ?? ''
+                if (HOST_KEYS.has(lastKey) || HOST_LIST_KEYS.has(lastKey)) {
+                    for (const part of HOST_LIST_KEYS.has(lastKey) ? value.split(',') : [value]) {
+                        const name = part.trim().replace(/:\d+$/, '')
+                        const host = bareHost(name)
+                        if (host !== null) connectHost(host, valueLine)
+                        else if (key === 'spring.mail.host') connectProvider(name, valueLine)
+                    }
+                    if (!value.includes('://')) continue
+                }
+
                 const server = SERVER_KEYS[key]
+                if (server && entry.placeholder) continue
                 for (const part of value.split(',')) {
-                    const url = URL_VALUE.exec(part.trim())
+                    const url = URL_VALUE.exec(part.trim().replace(CONFIG_IMPORT, ''))
                     if (!url) continue
-                    const host = bareHost(urlHost(url[2] ?? ''))
+                    const fullHost = urlHost(url[2] ?? '')
+                    const host = bareHost(fullHost)
                     if (server) {
                         const name = host ?? server.name
                         const unitKey = `${SOURCE}:${name}`
@@ -267,10 +369,17 @@ export const readSpringConfig: Reader = async (files, read) => {
                         connect(unitKey, host === null ? evidence : valueLine)
                         continue
                     }
-                    if (host === null || own.has(normalizeName(host))) continue
-                    const dir = moduleByAppName.get(normalizeName(host))
-                    const target = dir !== undefined ? `manifest:${dir}` : `${NAMED_TARGET_PREFIX}${host}`
-                    connect(target, { ...valueLine, match: { token: host, in: 'lines' } })
+                    if (host !== null) {
+                        connectHost(host, valueLine)
+                        continue
+                    }
+                    const port = fullHost.toLowerCase() === 'localhost' ? urlPort(url[2] ?? '') : null
+                    const listening = port === null ? [] : [...(modulesByPort.get(port) ?? [])]
+                    if (port !== null && listening.length === 1) {
+                        connect(`manifest:${listening[0]}`, { ...valueLine, match: { token: port, in: 'lines' } })
+                    } else if (!CODE_HOSTS.test(fullHost) || key.startsWith('spring.cloud.config.server.git.')) {
+                        connectProvider(fullHost, valueLine)
+                    }
                 }
             }
         } catch (error) {

@@ -27,10 +27,11 @@ export const IMAGE_RULES: ImageRule[] = [
     {
         kind: 'database',
         technology: 'PostgreSQL',
-        images: ['postgres', 'postgresql', 'bitnami/postgresql', 'postgis/postgis', 'timescale/timescaledb', 'supabase/postgres'],
+        images: ['postgres', 'postgresql', 'bitnami/postgresql', 'postgis/postgis', 'timescale/timescaledb', 'supabase/postgres', 'pgvector/pgvector', 'pgautoupgrade/pgautoupgrade'],
     },
     { kind: 'database', technology: 'MySQL', images: ['mysql', 'bitnami/mysql', 'mysql/mysql-server'] },
     { kind: 'database', technology: 'MariaDB', images: ['mariadb', 'bitnami/mariadb'] },
+    { kind: 'database', technology: 'SQL Server', images: ['mssql/server', 'microsoft/mssql-server-linux', 'azure-sql-edge'] },
     { kind: 'database', technology: 'MongoDB', images: ['mongo', 'mongodb', 'bitnami/mongodb', 'mongodb/mongodb-community-server'] },
     { kind: 'cache', technology: 'Redis', images: ['redis', 'bitnami/redis', 'redis/redis-stack', 'redis/redis-stack-server', 'valkey/valkey'] },
     { kind: 'cache', technology: 'Memcached', images: ['memcached', 'bitnami/memcached'] },
@@ -47,18 +48,25 @@ export const IMAGE_RULES: ImageRule[] = [
         images: ['elasticsearch', 'elastic/elasticsearch', 'docker.elastic.co/elasticsearch/elasticsearch', 'bitnami/elasticsearch'],
     },
     { kind: 'database', technology: 'OpenSearch', images: ['opensearchproject/opensearch', 'opensearch', 'bitnami/opensearch'] },
-    { kind: 'storage', technology: 'MinIO', images: ['minio/minio', 'minio', 'bitnami/minio'] },
+    { kind: 'storage', technology: 'MinIO', images: ['minio/minio', 'minio', 'bitnami/minio', 'pgsty/silo'] },
     { kind: 'gateway', technology: 'NGINX', images: ['nginx', 'bitnami/nginx', 'nginxinc/nginx-unprivileged'] },
     { kind: 'gateway', technology: 'Traefik', images: ['traefik'] },
     { kind: 'gateway', technology: 'Envoy', images: ['envoyproxy/envoy', 'envoy'] },
     { kind: 'gateway', technology: 'Caddy', images: ['caddy', 'caddy/caddy'] },
     { kind: 'gateway', technology: 'HAProxy', images: ['haproxy', 'bitnami/haproxy'] },
     { kind: 'gateway', technology: 'Kong', images: ['kong', 'kong/kong', 'kong/kong-gateway'] },
+    { kind: 'gateway', technology: 'Apache HTTP Server', images: ['httpd', 'bitnami/apache'] },
     { kind: 'database', technology: 'ClickHouse', images: ['clickhouse/clickhouse-server', 'clickhouse-server', 'yandex/clickhouse-server'] },
     { kind: 'database', technology: 'Cassandra', images: ['cassandra', 'bitnami/cassandra'] },
+    { kind: 'database', technology: 'InfluxDB', images: ['influxdb', 'bitnami/influxdb', 'google_containers/heapster-influxdb-amd64'] },
     { kind: 'database', technology: 'DynamoDB Local', images: ['amazon/dynamodb-local'] },
     { kind: 'service', technology: 'LocalStack', images: ['localstack/localstack'] },
     { kind: 'service', technology: 'ZooKeeper', images: ['zookeeper', 'bitnami/zookeeper', 'confluentinc/cp-zookeeper'] },
+    // Gateways a service is built on, found by a dependency and by no image. Listed here so a service
+    // that is one keeps its kind when its manifest is joined with the container that runs it.
+    { kind: 'gateway', technology: 'Spring Cloud Gateway', images: [] },
+    { kind: 'gateway', technology: 'Spring Cloud Zuul', images: [] },
+    { kind: 'gateway', technology: 'YARP', images: [] },
 ]
 
 /** Image and command text that marks a backup, migration or scheduled job rather than the technology it runs against. */
@@ -230,12 +238,17 @@ export const FRAMEWORK_DEPENDENCIES: Record<Ecosystem, Record<string, string>> =
     },
     maven: {
         'spring-boot-starter-web': 'Spring Boot',
+        'spring-boot-starter-webmvc': 'Spring Boot',
         'spring-boot-starter-webflux': 'Spring WebFlux',
         // Spring Cloud server starters: each runs a server of its own.
         'spring-cloud-starter-eureka-server': 'Spring Cloud Eureka Server',
         'spring-cloud-starter-netflix-eureka-server': 'Spring Cloud Eureka Server',
         'spring-cloud-starter-zuul': 'Spring Cloud Zuul',
         'spring-cloud-starter-netflix-zuul': 'Spring Cloud Zuul',
+        'spring-cloud-starter-gateway': 'Spring Cloud Gateway',
+        'spring-cloud-starter-gateway-mvc': 'Spring Cloud Gateway',
+        'spring-cloud-starter-gateway-server-webflux': 'Spring Cloud Gateway',
+        'spring-cloud-starter-gateway-server-webmvc': 'Spring Cloud Gateway',
         'spring-cloud-config-server': 'Spring Cloud Config Server',
         'spring-cloud-starter-oauth2': 'Spring Cloud OAuth2',
         'spring-security-oauth2-authorization-server': 'Spring Authorization Server',
@@ -265,6 +278,7 @@ export const FRAMEWORK_DEPENDENCIES: Record<Ecosystem, Record<string, string>> =
         'Microsoft.AspNetCore.App': 'ASP.NET Core',
         'Microsoft.NET.Sdk.Web': 'ASP.NET Core',
         MassTransit: 'MassTransit',
+        'Yarp.ReverseProxy': 'YARP',
     },
 }
 
@@ -337,10 +351,21 @@ for (const ecosystem of ECOSYSTEMS) {
     }
 }
 
-/** The kind and technology an image names, or null for an image the table does not know. */
+/**
+ * The kind and technology an image names, or null for an image the table does not know. An image
+ * from a publisher the table does not list is known by its own name: `acme/postgres` is PostgreSQL.
+ */
 export function classifyImage(image: string): Classification | null {
-    const found = IMAGE_INDEX.get(normalizeImage(image))
+    const name = normalizeImage(image)
+    const found = IMAGE_INDEX.get(name) ?? IMAGE_INDEX.get(name.slice(name.lastIndexOf('/') + 1))
     return found ? { ...found } : null
+}
+
+const GATEWAY_TECHNOLOGIES = new Set(IMAGE_RULES.filter((rule) => rule.kind === 'gateway').map((rule) => rule.technology))
+
+/** Whether a technology of the image or framework table is a gateway or reverse proxy. */
+export function isGatewayTechnology(technology: string): boolean {
+    return GATEWAY_TECHNOLOGIES.has(technology)
 }
 
 /** The kind and technology a client-library dependency names, or null when it is not one. */

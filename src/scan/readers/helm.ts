@@ -3,6 +3,10 @@
  * `dependencies` that names a known image (postgresql, redis, rabbitmq, ...) is a unit of that kind
  * with a connection from the chart. Templates are not rendered and `values.yaml` is not read; the
  * chart's folder is returned as `renderedBy` so its templates are not counted as unrendered.
+ *
+ * When the repo also says how it deploys outside its charts (a compose service, or a Kubernetes
+ * workload in a plain manifest), a chart packages parts those files already state, so its unit is
+ * `observed`, not `declared`.
  */
 
 import path from 'node:path'
@@ -10,16 +14,42 @@ import path from 'node:path'
 import { ParseError, parseYamlDocuments } from '../parsers.js'
 import type { LineRef, ScanConnection, ScanUnit } from '../types.js'
 import { classifyImage } from '../rules/technologies.js'
-import { emptyResult, errorCode, isRecord, usesTemplate } from './reader.js'
-import type { Reader, ReaderResult } from './reader.js'
+import type { WalkedFile } from '../walk.js'
+import { composeServices, isComposeFile } from './compose.js'
+import { emptyResult, errorCode, holds, isRecord, usesTemplate } from './reader.js'
+import type { ReadFile, Reader, ReaderResult } from './reader.js'
 
 const SOURCE = 'helm'
 
 export const isHelmFile = (rel: string) => /(^|\/)Chart\.ya?ml$/.test(rel)
 
+const WORKLOAD = /^\s*(?:-\s+)?kind:\s*["']?(?:Deployment|StatefulSet|DaemonSet|CronJob|Job)["']?\s*$/m
+
+/** Whether a compose file defines a service, or a plain manifest outside every chart holds a workload. */
+async function deploysWithoutChart(files: WalkedFile[], charts: string[], read: ReadFile): Promise<boolean> {
+    for (const file of files) {
+        if (!/\.ya?ml$/i.test(file.path) || charts.some((dir) => holds(dir, file.path))) continue
+        const text = await read(file.path)
+        if (text === null) continue
+        if (!isComposeFile(file.path)) {
+            if (WORKLOAD.test(text) && !text.includes('{{')) return true
+            continue
+        }
+        try {
+            if (parseYamlDocuments(text).some((doc) => Object.keys(composeServices(doc.value)?.services ?? {}).length > 0)) return true
+        } catch (error) {
+            // The compose reader reports the file.
+            if (!(error instanceof ParseError)) throw error
+        }
+    }
+    return false
+}
+
 export const readHelm: Reader = async (files, read) => {
     const result: ReaderResult = emptyResult()
     const renderedBy: string[] = []
+    const charts = files.filter((file) => isHelmFile(file.path)).map((file) => path.posix.dirname(file.path))
+    const state = charts.length > 0 && (await deploysWithoutChart(files, charts, read)) ? 'observed' : 'declared'
 
     for (const file of files) {
         if (!isHelmFile(file.path)) continue
@@ -68,7 +98,7 @@ export const readHelm: Reader = async (files, read) => {
                 kind: 'service',
                 name: chart.name,
                 technology: 'Helm',
-                state: 'declared',
+                state,
                 source: SOURCE,
                 evidence: [chartLines],
             })

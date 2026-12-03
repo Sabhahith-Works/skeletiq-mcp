@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { readEnvNames } from '../src/scan/readers/env.js'
 import { readManifests } from '../src/scan/readers/manifests.js'
 import { readOpenApi } from '../src/scan/readers/openapi.js'
-import { matchDependency, matchEnvName, THIRD_PARTY_SERVICES } from '../src/scan/rules/third-party.js'
+import { matchDependency, matchEnvName, matchHost, THIRD_PARTY_SERVICES } from '../src/scan/rules/third-party.js'
 import { readRepoFile, walkRepo } from '../src/scan/walk.js'
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'scan-env')
@@ -17,8 +17,8 @@ async function run(reader: typeof readEnvNames) {
 }
 
 describe('third-party table', () => {
-    it('lists 48 services', () => {
-        expect(THIRD_PARTY_SERVICES).toHaveLength(48)
+    it('lists 74 services', () => {
+        expect(THIRD_PARTY_SERVICES).toHaveLength(74)
     })
 
     it('matches a prefix followed by an underscore or the end of the name, nothing fuzzier', () => {
@@ -26,6 +26,27 @@ describe('third-party table', () => {
         expect(matchEnvName('SENTRY')?.name).toBe('Sentry')
         expect(matchEnvName('STRIPEISH_KEY')).toBeNull()
         expect(matchEnvName('MY_STRIPE_KEY')).toBeNull()
+    })
+
+    it('reads past the prefix a web bundler puts on a public variable', () => {
+        expect(matchEnvName('VITE_GA_MEASUREMENT_ID')?.name).toBe('Google Analytics')
+        expect(matchEnvName('NEXT_PUBLIC_SENTRY_DSN')?.name).toBe('Sentry')
+        expect(matchEnvName('VITE_API_URL')).toBeNull()
+        expect(matchEnvName('SPANNER_CONNECTION_STRING')?.name).toBe('Google Cloud Spanner')
+    })
+
+    it('takes the longer of two prefixes that both match', () => {
+        expect(matchEnvName('AZURE_OPENAI_KEY')?.name).toBe('Azure OpenAI')
+        expect(matchEnvName('OPENAI_API_KEY')?.name).toBe('OpenAI')
+        expect(matchEnvName('CLOUDFLARE_R2_BUCKET')?.name).toBe('Cloudflare R2')
+        expect(matchEnvName('CLOUDFLARE_API_TOKEN')?.name).toBe('Cloudflare')
+    })
+
+    it('matches a host and its subdomains, not a lookalike', () => {
+        expect(matchHost('smtp.gmail.com')?.name).toBe('Gmail SMTP')
+        expect(matchHost('fly.storage.tigris.dev')?.name).toBe('Tigris')
+        expect(matchHost('notgithub.com')).toBeNull()
+        expect(matchHost('github.com.example.org')).toBeNull()
     })
 
     it('matches a dependency by exact name', () => {
@@ -74,6 +95,16 @@ describe('readEnvNames', () => {
             ['CACHE_HOST', 'env_host'],
             ['PAYMENTS_URL', 'env_url'],
         ])
+    })
+
+    it('makes an observed unit from the known host in a value and keeps no value', async () => {
+        const text = 'REGION=auto\nAWS_ENDPOINT_URL_S3="https://key:SUPERSECRETVALUE@fly.storage.tigris.dev/bucket"\n'
+        const result = await readEnvNames([{ path: '.env.example', size: text.length }], () => Promise.resolve(text))
+        expect(result.units).toMatchObject([
+            { key: 'third-party:Tigris', state: 'observed', evidence: [{ path: '.env.example', start_line: 2, end_line: 2, match: { token: 'AWS_ENDPOINT_URL_S3', in: 'lines' } }] },
+        ])
+        expect(JSON.stringify(result)).not.toContain('SUPERSECRETVALUE')
+        expect(JSON.stringify(result)).not.toContain('tigris.dev')
     })
 
     it('ignores a malformed line and says why', async () => {

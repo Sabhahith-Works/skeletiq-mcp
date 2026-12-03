@@ -7,11 +7,14 @@
  * The unit is named after its directory, skipping build-layout directories (`src/main/docker`
  * names the module above it). No line states that name, so the unit is `observed`. Its `FROM`,
  * `EXPOSE` and `CMD` citations carry that folder name as their `match`.
+ *
+ * The kind is the final stage's base image's, with three exceptions `classifyDockerfile` lists.
  */
 
 import path from 'node:path'
 
-import { classifyImage } from '../rules/technologies.js'
+import { classifyImage, isHelper } from '../rules/technologies.js'
+import type { Classification } from '../rules/technologies.js'
 import type { LineRef, ScanUnit } from '../types.js'
 import { emptyResult, errorCode, imageName, wholeToken } from './reader.js'
 import type { Reader } from './reader.js'
@@ -62,6 +65,58 @@ function instructions(lines: string[]): Instruction[] {
     return found
 }
 
+/** The last `FROM` of a Dockerfile and the image it builds on, with stage names followed; null when that is a variable. */
+function finalStage(froms: Instruction[]): { base: string | null; lastFrom: Instruction } {
+    const aliases = new Map<string, string | null>()
+    let lastFrom = froms[0] as Instruction
+    let base: string | null = null
+    for (const from of froms) {
+        const tokens = from.args.split(/\s+/).filter((t) => t !== '' && !t.startsWith('--'))
+        const ref = tokens[0] ?? ''
+        const alias = tokens[1]?.toLowerCase() === 'as' ? tokens[2] : undefined
+        const known = aliases.get(ref.toLowerCase())
+        base = known !== undefined ? known : ref.includes('$') ? null : ref
+        lastFrom = from
+        if (alias) aliases.set(alias.toLowerCase(), base)
+    }
+    return { base, lastFrom }
+}
+
+const STARTS = /^\s*(?:ENTRYPOINT|CMD)\s+(.+)$/gim
+const COPIES_PAGES = /^\s*(?:COPY|ADD)\s[^\n]*\s["']?(?:\/usr\/share\/(?:nginx|caddy)\/html|\/usr\/local\/apache2\/htdocs|\/var\/www|\/srv)\b/im
+const APACHE_PROXY = /\ba2enmod\s[^\n;&]*\bproxy(?:_http)?\b/i
+
+function classifyStage(lines: string[], base: string | null, lastFrom: Instruction): Classification | null {
+    const stage = lines
+        .slice(lastFrom.end)
+        .filter((line) => !/^\s*#/.test(line))
+        .join('\n')
+        .replace(/\\\r?\n/g, ' ')
+    if (APACHE_PROXY.test(stage)) return { kind: 'gateway', technology: 'Apache HTTP Server' }
+    const image = base === null ? null : classifyImage(base)
+    if (image === null) return null
+    const starts = [...stage.matchAll(STARTS)].map((match) => (match[1] ?? '').replace(/[[\]",]+/g, ' ').trim())
+    if (starts.some((command) => isHelper(base, command))) return { ...image, kind: 'service' }
+    if (image.kind === 'gateway' && COPIES_PAGES.test(stage)) return { ...image, kind: 'service' }
+    return image
+}
+
+/**
+ * The kind and technology of what a Dockerfile builds, or null when nothing in it names one. It is
+ * the final stage's base image's, except that:
+ *
+ * - a stage that starts a backup, migration or cron script is a `service` whatever it is built on;
+ * - a web server the stage copies its pages into is the `service` that serves them, not a gateway;
+ * - a stage that turns on Apache's proxy module is an Apache `gateway`.
+ */
+export function classifyDockerfile(text: string): Classification | null {
+    const lines = text.split(/\r?\n/)
+    const froms = instructions(lines).filter((i) => i.word === 'FROM')
+    if (froms.length === 0) return null
+    const { base, lastFrom } = finalStage(froms)
+    return classifyStage(lines, base, lastFrom)
+}
+
 export const readDockerfiles: Reader = async (files, read) => {
     const result = emptyResult()
     const byDir = new Map<string, string>()
@@ -85,19 +140,8 @@ export const readDockerfiles: Reader = async (files, read) => {
                 result.skipped.push({ path: rel, reason: 'unparseable', line: 1 })
                 continue
             }
-            const aliases = new Map<string, string | null>()
-            let lastFrom = froms[0] as Instruction
-            let base: string | null = null
-            for (const from of froms) {
-                const tokens = from.args.split(/\s+/).filter((t) => t !== '' && !t.startsWith('--'))
-                const ref = tokens[0] ?? ''
-                const alias = tokens[1]?.toLowerCase() === 'as' ? tokens[2] : undefined
-                const known = aliases.get(ref.toLowerCase())
-                base = known !== undefined ? known : ref.includes('$') ? null : ref
-                lastFrom = from
-                if (alias) aliases.set(alias.toLowerCase(), base)
-            }
-            const image = base ? classifyImage(base) : null
+            const { base, lastFrom } = finalStage(froms)
+            const image = classifyStage(lines, base, lastFrom)
             const stage = all.filter((i) => i.start >= lastFrom.start && i.word !== 'FROM')
             const name = dockerfileUnitName(dir)
             // The folder that names the unit is the token these lines are checked against.
