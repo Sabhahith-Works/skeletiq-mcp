@@ -23,11 +23,12 @@ import { schemaNote } from '../config.js'
 import type { SkeletiqClient } from '../http/client.js'
 import { MAX_REFS_PER_CLAIM, evidenceRef, resolveRepoRoot, verifyEvidence, type EvidenceResult } from '../lib/evidence.js'
 import { factsFromRelease, type DesignResolver } from '../lib/resolve.js'
-import { failure, guard, ok, versionLine } from '../lib/result.js'
+import { failure, guard, okWithReport, versionLine } from '../lib/result.js'
 import { MAX_DRIFT_EXTRA_COMPONENTS, MAX_DRIFT_EXTRA_CONNECTIONS, defaultCovers, scanForDrift, type ScanDriftResult } from '../scan/drift.js'
 import { MAX_SCAN_FILES, SCAN_DEADLINE_MS, unreadFiles } from '../scan/limits.js'
 import { readRepoRef } from '../scan/git.js'
 import { citedPaths, readLockfile } from '../scan/lockfile.js'
+import { DATA_NOTICE } from '../scan/preview.js'
 import { scanRepo } from '../scan/scan.js'
 import { describeHits, findSecrets, type SecretHit } from '../scan/secrets.js'
 import type { FactSheet } from '../scan/types.js'
@@ -123,6 +124,7 @@ const input = z.object({
 const refs = z.array(z.object({ id: z.string(), name: z.string(), type: z.string() }))
 
 const output = z.object({
+    report: z.string(),
     architecture_id: z.string(),
     version: z.number(),
     is_released: z.boolean(),
@@ -361,7 +363,8 @@ export function registerCheckDrift(server: McpServer, client: SkeletiqClient, re
                 const note = schemaNote(report.schema_version)
                 if (note) lines.push(note)
                 lines.push(versionLine(facts))
-                return ok(structured, lines.join('\n'))
+                const text = lines.join('\n')
+                return okWithReport(structured, text, scanRan(outcome) ? `${DATA_NOTICE}\n${text}` : text)
             }),
     )
 }
@@ -387,9 +390,14 @@ const RETRY_STEP = 'Run check_drift again, or pass scan: false.'
 
 type ScanOutcome =
     | { status: 'off' }
-    | { status: 'skipped'; text: string }
+    | { status: 'skipped'; ran: boolean; text: string }
     | { status: 'refused'; text: string }
     | { status: 'ready'; result: ScanDriftResult; sheet: FactSheet; defaultCovers: string[] | null }
+
+/** Whether the repository was read, so the outcome's words may hold text from its files. */
+function scanRan(outcome: ScanOutcome): boolean {
+    return outcome.status === 'skipped' ? outcome.ran : outcome.status !== 'off'
+}
 
 function describeSecretHits(hits: SecretHit[]): string {
     const [, ...rest] = describeHits(hits).split('\n')
@@ -416,6 +424,7 @@ async function localScan(
     } catch (error) {
         return {
             status: 'skipped',
+            ran: false,
             text: `The local scan was skipped: the design could not be read (${error instanceof Error ? error.message : String(error)}). ${RETRY_STEP}`,
         }
     }
@@ -428,7 +437,7 @@ async function localScan(
             )
             if (!imported) return { status: 'off' }
         } catch (error) {
-            return { status: 'skipped', text: `The local scan was skipped: ${error instanceof Error ? error.message : String(error)}. ${RETRY_STEP}` }
+            return { status: 'skipped', ran: false, text: `The local scan was skipped: ${error instanceof Error ? error.message : String(error)}. ${RETRY_STEP}` }
         }
     }
 
@@ -437,10 +446,10 @@ async function localScan(
         const { lock } = await readLockfile(root)
         sheet = await scanRepo(root, { citedPaths: citedPaths(lock) })
     } catch (error) {
-        return { status: 'skipped', text: `The local scan was skipped: ${error instanceof Error ? error.message : String(error)}. ${RETRY_STEP}` }
+        return { status: 'skipped', ran: true, text: `The local scan was skipped: ${error instanceof Error ? error.message : String(error)}. ${RETRY_STEP}` }
     }
     if (sheet.units.length === 0 && sheet.connections.length === 0 && sheet.signals.length === 0) {
-        return { status: 'skipped', text: 'The local scan was skipped: it found no declared file to read in this repository.' }
+        return { status: 'skipped', ran: true, text: 'The local scan was skipped: it found no declared file to read in this repository.' }
     }
 
     try {
@@ -463,7 +472,7 @@ async function localScan(
         if (hits.length > 0) return { status: 'refused', text: describeSecretHits(hits) }
         return { status: 'ready', result, sheet, defaultCovers: defaultCovers(driftDesign, sheet.repo.key) }
     } catch (error) {
-        return { status: 'skipped', text: `The local scan was skipped: ${error instanceof Error ? error.message : String(error)}. ${RETRY_STEP}` }
+        return { status: 'skipped', ran: true, text: `The local scan was skipped: ${error instanceof Error ? error.message : String(error)}. ${RETRY_STEP}` }
     }
 }
 

@@ -68,6 +68,7 @@ const input = z.object({
 })
 
 const output = z.object({
+    report: z.string(),
     digest: z.string().optional(),
     size_bytes: z.number().optional(),
     truncated: z.boolean().optional(),

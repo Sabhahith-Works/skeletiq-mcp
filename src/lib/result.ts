@@ -2,8 +2,9 @@
  * How a tool answers, and how it fails.
  *
  * Every tool returns `structuredContent` against its declared `outputSchema` *and* a compact text
- * block. Both, always: the structured half is what a client can compute on, and the text half is
- * what actually reaches the model in most hosts today.
+ * block. Both, always, because hosts differ in what they give the model: some pass the text half,
+ * and some (Claude Code among them) pass only `structuredContent`. A tool whose words matter returns
+ * `okWithReport`, which carries them in both halves.
  *
  * Failures come back as `isError: true` tool results rather than protocol errors. A protocol error
  * is invisible to the model — the host reports "the tool failed" and the agent has nothing to act
@@ -20,6 +21,11 @@ export type ToolResult = CallToolResult
 
 export function ok(structured: Record<string, unknown>, text: string): ToolResult {
     return { content: [{ type: 'text', text }], structuredContent: structured }
+}
+
+/** `ok`, with the words also in the structured half as `report`: the text itself unless `report` is given. */
+export function okWithReport(structured: Record<string, unknown>, text: string, report: string = text): ToolResult {
+    return ok({ report, ...structured }, text)
 }
 
 export function failure(text: string): ToolResult {

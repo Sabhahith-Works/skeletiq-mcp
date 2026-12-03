@@ -14,7 +14,7 @@ import { SkeletiqApiError, SkeletiqNetworkError, describeApiError } from '../htt
 import type { SkeletiqClient } from '../http/client.js'
 import { resolveRepoRoot } from '../lib/evidence.js'
 import type { DesignResolver } from '../lib/resolve.js'
-import { failure, guard, ok, type ToolResult } from '../lib/result.js'
+import { failure, guard, okWithReport, type ToolResult } from '../lib/result.js'
 import { ImportProposalFiledSchema, ImportProposalStatusSchema } from '../wire/schemas.js'
 import { citedPaths, readLockfile, writeLockfile, type LockEntry, type Lockfile } from './lockfile.js'
 import { DATA_NOTICE, display, renderPreview, renderSection, type SectionName } from './preview.js'
@@ -120,7 +120,7 @@ export async function runScanRepo(input: ScanInput & { section?: SectionName | u
         const opened = await openRepo(input)
         if (isResult(opened)) return opened
         const { sheet } = opened
-        return ok(
+        return okWithReport(
             {
                 units: sheet.units.length,
                 connections: sheet.connections.length,
@@ -391,6 +391,7 @@ export async function runProposeImport(
                     units: (request.units ?? []).length,
                 },
             }
+            let shownItemsAt = -1
             if (input.show !== undefined) {
                 const items = sectionItems(request, input.show)
                 const page = Math.max(1, Math.floor(input.page ?? 1))
@@ -401,11 +402,14 @@ export async function runProposeImport(
                     `## ${input.show}: items ${slice.length === 0 ? 0 : from + 1} to ${from + slice.length} of ${items.length} (page ${page})`,
                     slice.length === 0 ? 'none' : JSON.stringify(slice, null, 1),
                 )
+                if (slice.length > 0) shownItemsAt = lines.length - 1
                 structured['section'] = { name: input.show, page, items: slice }
             }
             rememberDigest(built.digest)
             lines.push('', `To send exactly this, call again with confirm_digest "${built.digest}".`)
-            return ok(structured, lines.join('\n'))
+            // The structured half already holds a shown section's items, so its report leaves that JSON out.
+            const report = lines.filter((_, index) => index !== shownItemsAt)
+            return okWithReport(structured, lines.join('\n'), report.join('\n'))
         }
 
         if (!digestIsLive(input.confirm_digest ?? '')) {
@@ -471,7 +475,7 @@ export async function runProposeImport(
                 'Saved your grouping to .skeletiq/scan.lock.json. Commit it to share the grouping with your team, or add .skeletiq/ to .gitignore to keep it on this machine.',
             )
         }
-        return ok(
+        return okWithReport(
             {
                 id: filed.id,
                 kind: filed.kind,

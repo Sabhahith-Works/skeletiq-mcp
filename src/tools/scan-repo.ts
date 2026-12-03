@@ -38,6 +38,7 @@ const input = z.object({
 })
 
 const output = z.object({
+    report: z.string(),
     units: z.number(),
     connections: z.number(),
     signals: z.number(),
