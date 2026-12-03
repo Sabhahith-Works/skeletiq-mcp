@@ -389,6 +389,8 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
 
     // Declared connections come from the sheet; one is sent per pair of components.
     const declaredPairs = new Map<string, string>()
+    // The first resolution to add a connection for a pair; later signals resolved into that pair point at it.
+    const resolvedPairs = new Map<string, { key: string; signal: string }>()
     let declaredOverCap = 0
     for (const connection of sheet.connections) {
         const sourceId = unitComponent.get(connection.source)
@@ -418,7 +420,8 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
 
     const overCapSignals = new Set<string>()
     if (input.grouping === 'agent') {
-        for (const resolution of input.resolutions ?? []) {
+        const ordered = [...(input.resolutions ?? [])].sort((a, b) => (a.signal_key < b.signal_key ? -1 : a.signal_key > b.signal_key ? 1 : 0))
+        for (const resolution of ordered) {
             const signal = signals.get(resolution.signal_key)
             if (signal === undefined) {
                 problems.push(`Resolution for ${resolution.signal_key}: no such signal in the scan; it was ignored.`)
@@ -459,6 +462,18 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
                 continue
             }
             const declaredKey = declaredPairs.get(`${sourceId}>${targetId}`)
+            const pair = `${sourceId}>${targetId}`
+            const shared = declaredKey === undefined ? resolvedPairs.get(pair) : undefined
+            if (shared !== undefined) {
+                settled.add(signal.key)
+                closed += 1
+                resolutions[signal.key] = { kind: 'connection', connection_key: shared.key }
+                const ends = [source.name, target.name].map((name) => display(name, PROBLEM_TEXT_MAX))
+                problems.push(
+                    `${ends.join(' -> ')}: signals ${display(shared.signal, PROBLEM_KEY_MAX)} and ${display(signal.key, PROBLEM_KEY_MAX)} were resolved into the same connection, so one is sent.`,
+                )
+                continue
+            }
             if (declaredKey === undefined && connections.length >= MAX_IMPORT_CONNECTIONS) {
                 overCapSignals.add(signal.key)
                 continue
@@ -475,6 +490,7 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
             const connectionKey = `connection:${signal.key}`
             const head = { key: connectionKey, source: sourceId, target: targetId, scan_confidence: anchor.state, signal_key: signal.key }
             connections.push(citedConnection(head, anchor, resolution))
+            resolvedPairs.set(pair, { key: connectionKey, signal: signal.key })
             resolutions[signal.key] = { kind: 'connection', connection_key: connectionKey }
             const missing = missingNameLine(source, target, anchor)
             if (missing !== null) problems.push(missing)

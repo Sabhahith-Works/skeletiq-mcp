@@ -971,6 +971,57 @@ describe('what the agent adds', () => {
         expect(importProposalRequest.safeParse(built.request).success).toBe(true)
     })
 
+    describe('two signals onto one pair', () => {
+        const low = signal('api', 'CACHE_HOST')
+        const high = signal('api', 'DB_HOST')
+        const good = (key: string) => ({ signal_key: key, kind: 'connection' as const, target_unit_key: 'compose:db', source_refs: [API_LINE], target_refs: [DB_LINE] })
+        const weak = (key: string) => ({ signal_key: key, kind: 'connection' as const, target_unit_key: 'compose:db', source_refs: [API_LINE], target_refs: [OTHER_LINE] })
+        const line = `api -> db: signals ${low.key} and ${high.key} were resolved into the same connection, so one is sent.`
+
+        it('two signals resolved into one pair send one connection', async () => {
+            const built = await build({ resolutions: [good(low.key), good(high.key)] }, { signals: [low, high] })
+            expect(built.request.connections!.map((c) => c.key)).toEqual([`connection:${low.key}`])
+            expect(built.lock.resolutions[low.key]).toEqual({ kind: 'connection', connection_key: `connection:${low.key}` })
+            expect(built.lock.resolutions[high.key]).toEqual({ kind: 'connection', connection_key: `connection:${low.key}` })
+            expect(built.request.coverage).toEqual({ signals_total: 2, signals_closed: 2, dismissed: 0 })
+            expect(built.problems).toEqual([line])
+        })
+
+        it('the shared connection does not depend on the order given', async () => {
+            const forward = await build({ resolutions: [good(low.key), weak(high.key)] }, { signals: [low, high] })
+            const backward = await build({ resolutions: [weak(high.key), good(low.key)] }, { signals: [low, high] })
+            expect(backward.request.connections).toEqual(forward.request.connections)
+            expect(backward.request.connections![0]!.scan_confidence).toBe('anchored')
+            expect(backward.problems).toEqual(forward.problems)
+            expect(backward.problems).toEqual([line])
+        })
+
+        it('the lower signal key keeps its confidence', async () => {
+            const built = await build({ resolutions: [weak(low.key), good(high.key)] }, { signals: [low, high] })
+            expect(built.request.connections).toHaveLength(1)
+            expect(built.request.connections![0]!.key).toBe(`connection:${low.key}`)
+            expect(built.request.connections![0]!.scan_confidence).toBe('proposed')
+            expect(built.problems).toEqual(['api -> db: no cited line holds "db", so a person decides it.', line])
+        })
+
+        it('opposite directions are two connections', async () => {
+            const back = { signal_key: high.key, kind: 'connection' as const, source_unit_key: 'compose:db', target_unit_key: 'compose:api', source_refs: [DB_LINE], target_refs: [API_LINE] }
+            const built = await build({ resolutions: [good(low.key), back] }, { signals: [low, high] })
+            expect(built.request.connections!.map((c) => c.key)).toEqual([`connection:${low.key}`, `connection:${high.key}`])
+            expect(built.request.coverage).toEqual({ signals_total: 2, signals_closed: 2, dismissed: 0 })
+            expect(built.problems).toEqual([])
+        })
+
+        it('a resolution onto a declared pair still points at the declared connection', async () => {
+            const declared = { key: 'compose:api->compose:db', source: 'compose:api', target: 'compose:db', protocol: null, evidence: [{ path: 'docker-compose.yml', start_line: 1, end_line: 2 }] }
+            const built = await build({ resolutions: [good(low.key), good(high.key)] }, { signals: [low, high], connections: [declared] })
+            expect(built.request.connections!.map((c) => c.key)).toEqual(['compose:api->compose:db'])
+            expect(built.lock.resolutions[low.key]).toEqual({ kind: 'connection', connection_key: 'compose:api->compose:db' })
+            expect(built.lock.resolutions[high.key]).toEqual({ kind: 'connection', connection_key: 'compose:api->compose:db' })
+            expect(built.problems).toEqual([])
+        })
+    })
+
     it('the note names the missing name', async () => {
         const asked = signal('api', 'DB_HOST')
         const resolve = (source: typeof API_LINE, target: typeof API_LINE) =>
