@@ -1,14 +1,15 @@
 /**
  * Reads Kubernetes manifests: one unit per workload, keyed by kind, namespace and name. A Service
  * joins the workload its selector picks instead of adding a unit; an Ingress becomes a gateway.
- * Only environment variable names are kept, never their values.
+ * Only environment variable names are kept, never their values; a value that names another Service
+ * or workload in the scan makes a signal carrying the variable name and that name only.
  */
 
 import path from 'node:path'
 
 import { ParseError, parseYamlDocuments } from '../parsers.js'
 import type { ParsedYaml } from '../parsers.js'
-import type { LineRef, ScanUnit } from '../types.js'
+import type { LineRef, ScanSignal, ScanUnit } from '../types.js'
 import { classifyImage, commandText, isHelper } from '../rules/technologies.js'
 import { emptyResult, errorCode, imageName, isRecord, usesTemplate } from './reader.js'
 import type { Reader, ReaderResult } from './reader.js'
@@ -26,6 +27,8 @@ interface Pending {
     labels: Record<string, string>
     file: string
     lines: LineRef
+    /** Literal env values, held only to match them against service names; they are never stored in the result. */
+    envValues: { name: string; value: string; lines: LineRef }[]
 }
 
 function isManifestFile(rel: string): boolean {
@@ -78,6 +81,31 @@ function templatedValues(docs: ParsedYaml[]): unknown[] {
         values.push(...Object.values(stringMap(dig(value, ['spec', 'selector']))))
     }
     return values
+}
+
+/** The hosts a value names: URL authorities without credentials or ports, and bare `host:port` tokens. */
+function hostsIn(value: string): string[] {
+    const hosts: string[] = []
+    const bare = value.replace(/:\/\/((?:(?!,[a-z][\w+.-]*:\/\/)[^/?#\s])*)/gi, (_match, authority: string) => {
+        const afterCredentials = authority.slice(authority.lastIndexOf('@') + 1)
+        for (const part of afterCredentials.split(',')) {
+            const host = part.replace(/:\d*$/, '')
+            if (host !== '') hosts.push(host.toLowerCase())
+        }
+        return ' '
+    })
+    const withoutCredentials = bare.replace(/(?<![\w.%+-])[\w.%+-]+:[^\s@/,]*@/g, ' ')
+    for (const match of withoutCredentials.matchAll(/(?<![\w.@-])([A-Za-z0-9][\w.-]*):\d+/g)) {
+        if (match[1]) hosts.push(match[1].toLowerCase())
+    }
+    return hosts
+}
+
+/** Whether `hosts` name `service` as a whole host: the bare name when `allowBare`, `<name>.<namespace>` or `<name>.<namespace>.svc...`. */
+function valueNames(hosts: string[], service: string, namespace: string, allowBare: boolean): boolean {
+    const name = service.toLowerCase()
+    const qualified = `${name}.${namespace.toLowerCase()}`
+    return hosts.some((host) => (allowBare && host === name) || host === qualified || host.startsWith(`${qualified}.svc`))
 }
 
 export const readKubernetes: Reader = async (files, read) => {
@@ -134,18 +162,29 @@ export const readKubernetes: Reader = async (files, read) => {
                     labels: {},
                     file: file.path,
                     lines,
+                    envValues: [],
                 }
 
                 if (WORKLOADS.has(kind)) {
                     const template = dig(value, podSpecPath(kind))
                     const containers = containersOf(template)
-                    for (const container of containers) {
+                    const podPath = podSpecPath(kind)
+                    containers.forEach((container, containerIndex) => {
                         const env = container.env
-                        if (!Array.isArray(env)) continue
-                        for (const item of env) {
-                            if (isRecord(item) && typeof item.name === 'string') fileEnvNames.add(item.name)
-                        }
-                    }
+                        if (!Array.isArray(env)) return
+                        env.forEach((item, envIndex) => {
+                            if (!isRecord(item) || typeof item.name !== 'string') return
+                            fileEnvNames.add(item.name)
+                            if (typeof item.value !== 'string') return
+                            const at = doc.linesOf([...podPath, 'spec', 'containers', containerIndex, 'env', envIndex])
+                            if (!at) return
+                            pending.envValues.push({
+                                name: item.name,
+                                value: item.value,
+                                lines: { path: file.path, start_line: at.start_line, end_line: at.end_line },
+                            })
+                        })
+                    })
                     const key = `k8s:${kind}/${namespace}/${metadata.name}`
                     const firstImage = containers[0]?.image
                     const first = containers[0]
@@ -195,17 +234,65 @@ export const readKubernetes: Reader = async (files, read) => {
         for (const name of fileEnvNames) envNames.add(name)
     }
 
+    const servedBy = new Map<Pending, Set<string>>()
     for (const service of services) {
         const selector = service.selector ?? {}
         const entries = Object.entries(selector)
         if (entries.length === 0) continue
         for (const workload of workloads) {
             if (workload.namespace !== service.namespace || !workload.unit) continue
-            if (entries.every(([k, v]) => workload.labels[k] === v)) workload.unit.evidence.push(service.lines)
+            if (!entries.every(([k, v]) => workload.labels[k] === v)) continue
+            workload.unit.evidence.push(service.lines)
+            const names = servedBy.get(workload) ?? new Set<string>()
+            names.add(service.name)
+            servedBy.set(workload, names)
         }
     }
+    const targets = [...services, ...workloads]
+    const byName = new Map<string, number[]>()
+    const inNamespace = new Set<string>()
+    targets.forEach((target, index) => {
+        const lower = target.name.toLowerCase()
+        const list = byName.get(lower) ?? []
+        list.push(index)
+        byName.set(lower, list)
+        inNamespace.add(`${target.namespace}/${target.name}`)
+    })
     for (const workload of workloads) {
-        if (workload.unit) result.units.push(workload.unit)
+        if (!workload.unit) continue
+        result.units.push(workload.unit)
+        const seen = new Set<string>()
+        for (const entry of workload.envValues) {
+            const hosts = hostsIn(entry.value)
+            if (hosts.length === 0) continue
+            const candidates = new Set<number>()
+            for (const host of hosts) {
+                for (const index of byName.get(host) ?? []) candidates.add(index)
+                for (const index of byName.get(host.split('.')[0] ?? '') ?? []) candidates.add(index)
+            }
+            for (const index of [...candidates].sort((x, y) => x - y)) {
+                const targetEntry = targets[index]
+                if (!targetEntry) continue
+                const target = targetEntry.name
+                if (target === workload.name && targetEntry.namespace === workload.namespace) continue
+                if (targetEntry.namespace === workload.namespace && servedBy.get(workload)?.has(target)) continue
+                const allowBare =
+                    targetEntry.namespace === workload.namespace || !inNamespace.has(`${workload.namespace}/${target}`)
+                if (!valueNames(hosts, target, targetEntry.namespace, allowBare)) continue
+                const key = `signal:${workload.unit.key}:env_value:${entry.name}:${target}`
+                if (seen.has(key)) continue
+                seen.add(key)
+                const signal: ScanSignal = {
+                    key,
+                    from: workload.unit.key,
+                    kind: 'env_value',
+                    name: entry.name,
+                    hint: target,
+                    evidence: [{ ...entry.lines, match: { token: entry.name, in: 'lines' } }],
+                }
+                result.signals.push(signal)
+            }
+        }
     }
     result.envNames = [...envNames]
     return result

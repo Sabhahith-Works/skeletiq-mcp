@@ -25,6 +25,8 @@ export interface ReaderResult {
     apiSpecs?: ApiSpec[]
     /** Unit key to the folders whose Dockerfile and manifest units that unit takes. */
     takes?: Record<string, string[]>
+    /** Folders whose chart templates the reader stands in for: a templated file under one is not counted as unrendered. */
+    renderedBy?: string[]
     skipped: ReaderSkipped[]
 }
 

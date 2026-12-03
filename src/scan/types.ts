@@ -113,7 +113,7 @@ export interface ScanSignal {
     key: string
     /** The key of the unit the signal was found in. */
     from: string
-    kind: 'env_url' | 'env_host' | 'dependency' | 'host'
+    kind: 'env_url' | 'env_host' | 'env_value' | 'dependency' | 'host'
     name: string
     hint: string | null
     evidence: LineRef[]

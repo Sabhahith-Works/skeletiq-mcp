@@ -16,6 +16,7 @@ import { ParseError, parseYamlDocuments } from './parsers.js'
 import { composeServices, readCompose } from './readers/compose.js'
 import { readDockerfiles } from './readers/dockerfile.js'
 import { readEnvNames } from './readers/env.js'
+import { isHelmFile, readHelm } from './readers/helm.js'
 import { readKubernetes } from './readers/kubernetes.js'
 import { isServerlessFile, readServerless } from './readers/serverless.js'
 import { isPlatformFile, readPlatformFiles } from './readers/platform.js'
@@ -82,6 +83,7 @@ export const READERS: NamedReader[] = [
     { name: 'compose', run: readCompose, owns: (rel) => /^(docker-)?compose.*\.ya?ml$/i.test(base(rel)) },
     { name: 'dockerfile', run: readDockerfiles, owns: (rel) => base(rel).startsWith('Dockerfile') },
     { name: 'serverless', run: readServerless, owns: isServerlessFile },
+    { name: 'helm', run: readHelm, owns: isHelmFile },
     { name: 'kubernetes', run: readKubernetes, owns: isYaml, catchAll: true },
     {
         name: 'manifests',
@@ -368,6 +370,13 @@ export async function scanWith(root: string, options: ScanOptions, readers: Name
     for (const result of results) {
         for (const entry of result.skipped) skipped.push({ path: entry.path, reason: entry.reason })
     }
+    const charts = results.flatMap((result) => result.renderedBy ?? [])
+    if (charts.length > 0) {
+        for (let i = skipped.length - 1; i >= 0; i--) {
+            const entry = skipped[i]!
+            if (entry.reason === 'unrendered' && charts.some((dir) => holds(dir, entry.path))) skipped.splice(i, 1)
+        }
+    }
 
     const contexts = refused.size > 0 ? new Map<string, string[]>() : await buildContexts(walk.files, read)
     if (refused.size > 0) {
@@ -389,7 +398,7 @@ export async function scanWith(root: string, options: ScanOptions, readers: Name
     )
     const directories = new Map(mergedUnits.map((unit) => [unit.key, directoriesOf(unit)]))
     const units = (await citeByName(root, markUndeployed(mergedUnits)))
-        .map((unit) => (unit.source === 'terraform' ? unit : { ...unit, ...canonicalKey(unit) }))
+        .map((unit) => (unit.source === 'terraform' || (unit.source === 'helm' && unit.identity === 'weak') ? unit : { ...unit, ...canonicalKey(unit) }))
         .sort((a, b) => compare(a.key, b.key))
     const mapped = (key: string) => remap.get(key) ?? key
     // A `name:<host>` target is the unit with that name (the lowest key); a connection whose ends

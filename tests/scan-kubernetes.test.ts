@@ -5,6 +5,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { readKubernetes } from '../src/scan/readers/kubernetes.js'
+import { scanRepo } from '../src/scan/scan.js'
 import { readRepoFile, walkRepo } from '../src/scan/walk.js'
 
 let root: string
@@ -198,5 +199,157 @@ describe('readKubernetes', () => {
         await put('db.yaml', `${deployment('db', 'postgres:16')}          args: ["-c", "archive_command=wal-g wal-push %p"]\n`)
         const unit = (await run()).units.find((u) => u.name === 'db')
         expect(unit?.kind).toBe('database')
+    })
+
+    const workloadWithEnv = (name: string, env: string) => `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ${name}
+spec:
+  template:
+    spec:
+      containers:
+        - name: ${name}
+          image: ghcr.io/acme/${name}:1
+          env:
+${env}
+`
+    const service = (name: string) => `---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ${name}
+spec:
+  selector:
+    app: ${name}
+`
+
+    it('an env value naming another Service makes a signal with the env name and no value', async () => {
+        await put(
+            'k8s/all.yaml',
+            `${workloadWithEnv('web', '            - name: API_URL\n              value: http://api-svc:8080/v1\n            - name: CACHE\n              value: cache:6379')}${service('api-svc')}${service('cache')}`,
+        )
+        const result = await run()
+        expect(result.signals.map((s) => [s.kind, s.name, s.hint, s.from, s.evidence[0]?.start_line]).sort()).toEqual([
+            ['env_value', 'API_URL', 'api-svc', 'k8s:Deployment/default/web', 12],
+            ['env_value', 'CACHE', 'cache', 'k8s:Deployment/default/web', 14],
+        ])
+        expect(JSON.stringify(result.signals)).not.toContain('8080')
+        expect(JSON.stringify(result.signals)).not.toContain('6379')
+    })
+
+    it('an env value naming nothing known makes no signal', async () => {
+        await put('k8s/all.yaml', `${workloadWithEnv('web', '            - name: API_URL\n              value: http://elsewhere.example.com')}${service('api-svc')}`)
+        expect((await run()).signals).toEqual([])
+    })
+
+    it('a host is compared whole: a public host or a username that shares a Service name gives no signal', async () => {
+        await put(
+            'k8s/all.yaml',
+            `${workloadWithEnv('web', '            - name: STRIPE\n              value: https://api.stripe.com/v1\n            - name: DSN\n              value: postgres://orders:1234@db:5432/x')}${service('api')}${service('orders')}${service('db')}`,
+        )
+        const result = await run()
+        expect(result.signals.map((s) => [s.name, s.hint])).toEqual([['DSN', 'db']])
+        expect(JSON.stringify(result.signals)).not.toContain('1234')
+    })
+
+    it('a cluster-qualified host names the Service', async () => {
+        await put(
+            'k8s/all.yaml',
+            `${workloadWithEnv('web', '            - name: API\n              value: http://api.default.svc.cluster.local')}${service('api')}`,
+        )
+        expect((await run()).signals.map((s) => s.hint)).toEqual(['api'])
+    })
+
+    it('a qualified host carries the target namespace', async () => {
+        const ns = (text: string, namespace: string) => text.replace('metadata:\n  name:', `metadata:\n  namespace: ${namespace}\n  name:`)
+        const env = (url: string) => `            - name: API\n              value: ${url}`
+        for (const [url, expected] of [
+            ['http://api.backend.svc.cluster.local', ['api']],
+            ['http://api.frontend.svc.cluster.local', []],
+        ] as const) {
+            await put('k8s/all.yaml', `${ns(workloadWithEnv('web', env(url)), 'frontend')}${ns(service('api'), 'backend')}`)
+            expect((await run()).signals.map((s) => s.hint)).toEqual(expected)
+        }
+    })
+
+    it('a bare host does not name a Service in another namespace when the own namespace has that name', async () => {
+        const ns = (text: string, namespace: string) => text.replace('metadata:\n  name:', `metadata:\n  namespace: ${namespace}\n  name:`)
+        await put(
+            'k8s/all.yaml',
+            `${ns(workloadWithEnv('web', '            - name: API\n              value: http://api:80').replace('  template:\n', '  template:\n    metadata:\n      labels:\n        app: api\n'), 'frontend')}${ns(service('api'), 'frontend')}${ns(service('api'), 'backend')}`,
+        )
+        expect((await run()).signals).toEqual([])
+    })
+
+    it('URL lists and credentials are split per URL', async () => {
+        const cases: [string, string[]][] = [
+            ['amqp://orders:1234@rabbit-0:5672,amqp://orders:1234@rabbit-1:5672', ['rabbit-0', 'rabbit-1']],
+            ['http://web2,http://admin', ['web2', 'admin']],
+            ['orders:1234@tcp(db:3306)/x', ['db']],
+            ['orders:1234@db:5432', ['db']],
+        ]
+        for (const [value, expected] of cases) {
+            await put(
+                'k8s/all.yaml',
+                `${workloadWithEnv('web', `            - name: URLS\n              value: "${value}"`)}${['orders', 'rabbit-0', 'rabbit-1', 'web2', 'admin', 'db'].map(service).join('')}`,
+            )
+            expect((await run()).signals.map((s) => s.hint).sort()).toEqual([...expected].sort())
+        }
+    })
+
+    it('a workload does not signal the Service that selects it, whatever its name', async () => {
+        await put(
+            'k8s/all.yaml',
+            `${workloadWithEnv('kafka', '            - name: LISTENERS\n              value: PLAINTEXT://kafka-headless:9092').replace('  template:\n', '  template:\n    metadata:\n      labels:\n        app: kafka\n')}${service('kafka-headless').replace('app: kafka-headless', 'app: kafka')}`,
+        )
+        expect((await run()).signals).toEqual([])
+    })
+
+    it('several hundred workloads across namespaces give the exact signals and a complete scan', async () => {
+        const count = 300
+        const docs: string[] = []
+        for (let i = 0; i < count; i++) {
+            const ns = `ns${i % 10}`
+            const next = (i + 1) % count
+            const env = Array.from({ length: 10 }, (_, e) =>
+                e === 0
+                    ? `            - name: PEER\n              value: http://app-${next}.ns${next % 10}:80`
+                    : `            - name: FLAG_${e}\n              value: "true"`,
+            ).join('\n')
+            docs.push(`apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app-${i}
+  namespace: ${ns}
+spec:
+  selector:
+    matchLabels:
+      app: app-${i}
+  template:
+    metadata:
+      labels:
+        app: app-${i}
+    spec:
+      containers:
+        - name: app
+          image: ghcr.io/acme/app:1
+          env:
+${env}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: svc-${i}
+  namespace: ${ns}
+spec:
+  selector:
+    app: app-${i}
+`)
+        }
+        await put('k8s/all.yaml', docs.join('---\n'))
+        const sheet = await scanRepo(root, {})
+        expect(sheet.truncated).toBe(false)
+        expect(sheet.signals.filter((s) => s.kind === 'env_value')).toHaveLength(count)
     })
 })
