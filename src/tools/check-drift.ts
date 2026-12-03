@@ -26,6 +26,7 @@ import { factsFromRelease, type DesignResolver } from '../lib/resolve.js'
 import { failure, guard, ok, versionLine } from '../lib/result.js'
 import { MAX_DRIFT_EXTRA_COMPONENTS, MAX_DRIFT_EXTRA_CONNECTIONS, defaultCovers, scanForDrift, type ScanDriftResult } from '../scan/drift.js'
 import { MAX_SCAN_FILES, READ_ERROR_REASONS, SCAN_DEADLINE_MS } from '../scan/limits.js'
+import { readRepoRef } from '../scan/git.js'
 import { scanRepo } from '../scan/scan.js'
 import { describeHits, findSecrets, type SecretHit } from '../scan/secrets.js'
 import type { FactSheet } from '../scan/types.js'
@@ -101,7 +102,8 @@ const input = z.object({
         .optional()
         .describe(
             'Scan this repository for the parts the design names, and send what the scan found with the report. ' +
-                'Defaults to true. The scan runs on this machine and starts no process.',
+                'On by default only for a design that was imported from code; pass true to scan for any design, ' +
+                'false to never scan. The scan runs on this machine and starts no process.',
         ),
     fitness: z
         .array(
@@ -185,7 +187,7 @@ export function registerCheckDrift(server: McpServer, client: SkeletiqClient, re
                 const project = await resolver.resolveProject(project_id)
                 const resolved = await resolver.resolveVersion(project.id, version)
 
-                const outcome = scan === false ? ({ status: 'off' } as const) : await localScan(root, resolver, resolved.architectureId)
+                const outcome = scan === false ? ({ status: 'off' } as const) : await localScan(root, resolver, resolved.architectureId, scan)
                 const scanned = outcome.status === 'ready' ? outcome.result : null
                 const importCovers = covers === undefined && outcome.status === 'ready' ? outcome.defaultCovers : null
                 const sentCovers = covers ?? importCovers
@@ -301,6 +303,19 @@ export function registerCheckDrift(server: McpServer, client: SkeletiqClient, re
                 if (outcome.status === 'skipped' || outcome.status === 'refused') {
                     lines.push('', outcome.text)
                 }
+                if (scanned) {
+                    const names = [
+                        ...sentScanComponents.map((extra) => extra.name),
+                        ...sentScanConnections.map((edge) => `${edge.source} → ${edge.target}`),
+                    ]
+                    const listed = names.slice(0, MAX_SENT_NAMES).join(', ')
+                    const rest = names.length > MAX_SENT_NAMES ? `, and ${names.length - MAX_SENT_NAMES} more` : ''
+                    const detail = names.length ? ` (${listed}${rest})` : ''
+                    lines.push(
+                        '',
+                        `Sent from the local scan: ${sentScanComponents.length} parts and ${sentScanConnections.length} connections the design does not have${detail}. Pass scan: false to send only your own report.`,
+                    )
+                }
                 if (leftOut > 0) {
                     lines.push(`${leftOut} item(s) the scan found were left out of the report to stay within its limits.`)
                 }
@@ -360,6 +375,8 @@ function named(refs: { id: string; name: string }[]): string {
     return refs.map((ref) => `${ref.name} (${ref.id})`).join(', ')
 }
 
+const MAX_SENT_NAMES = 10
+
 const RETRY_STEP = 'Run check_drift again, or pass scan: false.'
 
 type ScanOutcome =
@@ -377,18 +394,16 @@ function describeSecretHits(hits: SecretHit[]): string {
     ].join('\n')
 }
 
-/** Runs the scan and the design fetch; a failure of either leaves the agent's report as it is. */
-async function localScan(root: string, resolver: DesignResolver, architectureId: string): Promise<ScanOutcome> {
-    let sheet: FactSheet
-    try {
-        sheet = await scanRepo(root)
-    } catch (error) {
-        return { status: 'skipped', text: `The local scan was skipped: ${error instanceof Error ? error.message : String(error)}. ${RETRY_STEP}` }
-    }
-    if (sheet.units.length === 0 && sheet.connections.length === 0 && sheet.signals.length === 0) {
-        return { status: 'skipped', text: 'The local scan was skipped: it found no declared file to read in this repository.' }
-    }
-
+/**
+ * Reads the design, then runs the scan. With no explicit request the scan runs only when a part of the
+ * design carries a scan key of this repository; a failure of either step leaves the agent's report as it is.
+ */
+async function localScan(
+    root: string,
+    resolver: DesignResolver,
+    architectureId: string,
+    requested: boolean | undefined,
+): Promise<ScanOutcome> {
     let design: Awaited<ReturnType<DesignResolver['design']>>
     try {
         design = await resolver.design(architectureId)
@@ -397,6 +412,28 @@ async function localScan(root: string, resolver: DesignResolver, architectureId:
             status: 'skipped',
             text: `The local scan was skipped: the design could not be read (${error instanceof Error ? error.message : String(error)}). ${RETRY_STEP}`,
         }
+    }
+
+    if (requested === undefined) {
+        try {
+            const prefix = `${(await readRepoRef(root)).key}#`
+            const imported = (design.architecture_json.components ?? []).some((component) =>
+                (component.scan_keys ?? []).some((key) => key.startsWith(prefix)),
+            )
+            if (!imported) return { status: 'off' }
+        } catch (error) {
+            return { status: 'skipped', text: `The local scan was skipped: ${error instanceof Error ? error.message : String(error)}. ${RETRY_STEP}` }
+        }
+    }
+
+    let sheet: FactSheet
+    try {
+        sheet = await scanRepo(root)
+    } catch (error) {
+        return { status: 'skipped', text: `The local scan was skipped: ${error instanceof Error ? error.message : String(error)}. ${RETRY_STEP}` }
+    }
+    if (sheet.units.length === 0 && sheet.connections.length === 0 && sheet.signals.length === 0) {
+        return { status: 'skipped', text: 'The local scan was skipped: it found no declared file to read in this repository.' }
     }
 
     try {

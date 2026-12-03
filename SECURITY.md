@@ -84,11 +84,13 @@ of the proposal. A proposal changes nothing until a person accepts it in SkeletI
 Your coding agent reads your code to close what the scan could not, and it sends what it reads to the
 model provider you chose. SkeletIQ does not see that traffic and does not control it.
 
-The older readers are unchanged: a file is read for a drift check or a decision request only when
-your agent cites it as evidence, only inside the repository root, and only up to 1 MB
-(`src/lib/evidence.ts`). For each citation it sends the path and whether the cited text or symbol
-was found, never the file's text. When the docs describe a brief being written into your
-repository's `AGENTS.md`, that is your coding agent writing it, using text this server returned.
+The older readers are unchanged for a design that was not imported: a file is read for a drift check
+or a decision request only when your agent cites it as evidence, only inside the repository root,
+and only up to 1 MB (`src/lib/evidence.ts`). For a design that was imported from code, `check_drift`
+also runs the local scan described above and sends what it found, unless your agent passes
+`scan: false`. For each citation it sends the path and whether the cited text or symbol was found,
+never the file's text. When the docs describe a brief being written into your repository's
+`AGENTS.md`, that is your coding agent writing it, using text this server returned.
 
 ## Scoping the token you give it
 
