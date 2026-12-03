@@ -47,7 +47,7 @@ export function parseYamlDocuments(text: string): ParsedYaml[] {
         if (doc.contents === null) continue
         let value: unknown
         try {
-            value = doc.toJS()
+            value = doc.toJS({ maxAliasCount: 100 })
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error)
             throw new ParseError(

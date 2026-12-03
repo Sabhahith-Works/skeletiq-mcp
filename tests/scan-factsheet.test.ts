@@ -3,11 +3,29 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+const opens = vi.hoisted(() => ({ paths: [] as string[] }))
+vi.mock('node:fs/promises', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>()
+    return {
+        ...actual,
+        open: async (...args: Parameters<typeof actual.open>) => {
+            opens.paths.push(String(args[0]))
+            return actual.open(...args)
+        },
+        readFile: async (...args: Parameters<typeof actual.readFile>) => {
+            opens.paths.push(String(args[0]))
+            return (actual.readFile as (...a: unknown[]) => unknown)(...args) as never
+        },
+    }
+})
 
 import { canonicalKey, normalizeName } from '../src/scan/keys.js'
+import { ParseError, parseYamlDocuments } from '../src/scan/parsers.js'
 import { renderPreview } from '../src/scan/preview.js'
-import { READERS, scanRepo, scanWith } from '../src/scan/scan.js'
+import { DeadlineError, READERS, scanRepo, scanWith } from '../src/scan/scan.js'
+import { emptyResult, type Reader } from '../src/scan/readers/reader.js'
 import type { FactSheet } from '../src/scan/types.js'
 
 const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'scan-repo')
@@ -276,5 +294,131 @@ describe('renderPreview', () => {
         expect(text).toContain('... and 10 more')
         expect(text).toContain('compose:s49')
         expect(text).not.toContain('| compose:s50')
+    })
+})
+
+describe('the scan time limit', () => {
+    const files = Object.fromEntries(['a', 'b', 'c', 'd', 'e', 'f'].map((n) => [`${n}.txt`, n]))
+    const textReader = (run: Reader) => ({ name: 'text', run, owns: (rel: string) => rel.endsWith('.txt') })
+
+    it('a scan that passes its deadline while reading stops and is marked truncated', async () => {
+        const root = await tempRepo(files)
+        let opened = 0
+        opens.paths.length = 0
+        const now = () => (opened >= 3 ? 1e9 : 0)
+        const run: Reader = async (list, read) => {
+            const result = emptyResult()
+            for (const file of list) {
+                try {
+                    await read(file.path)
+                    opened++
+                } catch {
+                    result.skipped.push({ path: file.path, reason: 'reader_failed' })
+                }
+            }
+            return result
+        }
+        const sheet = await scanWith(root, { now }, [textReader(run)])
+        expect(sheet.truncated).toBe(true)
+        expect(sheet.skipped_counts.deadline).toBeGreaterThan(0)
+        expect(sheet.skipped_counts.reader_failed).toBeUndefined()
+        expect(opens.paths.filter((p) => p.endsWith('.txt')).map((p) => path.basename(p))).toEqual(['a.txt', 'b.txt', 'c.txt'])
+    })
+
+    it('a reader that swallows the deadline error still yields deadline, not reader_failed', async () => {
+        const root = await tempRepo(files)
+        let opened = 0
+        const now = () => (opened >= 2 ? 1e9 : 0)
+        const run: Reader = async (list, read) => {
+            const result = emptyResult()
+            for (const file of list) {
+                try {
+                    await read(file.path)
+                    opened++
+                } catch (error) {
+                    expect(error).toBeInstanceOf(DeadlineError)
+                    result.skipped.push({ path: file.path, reason: 'reader_failed' })
+                }
+            }
+            return result
+        }
+        const sheet = await scanWith(root, { now }, [textReader(run)])
+        expect(sheet.skipped_counts.deadline).toBe(4)
+        expect(sheet.skipped_counts.reader_failed).toBeUndefined()
+        expect(sheet.truncated).toBe(true)
+    })
+
+    it('a reader that lets the deadline error out has its unread files recorded as deadline', async () => {
+        const root = await tempRepo(files)
+        let opened = 0
+        const now = () => (opened >= 2 ? 1e9 : 0)
+        const run: Reader = async (list, read) => {
+            for (const file of list) {
+                await read(file.path)
+                opened++
+            }
+            return emptyResult()
+        }
+        const sheet = await scanWith(root, { now }, [textReader(run)])
+        expect(sheet.skipped_counts.deadline).toBe(6)
+        expect(sheet.skipped_counts.reader_failed).toBeUndefined()
+        expect(sheet.truncated).toBe(true)
+    })
+
+    it('files an earlier reader read are not reader_failed when a later reader lets the deadline error out', async () => {
+        const root = await tempRepo(files)
+        let opened = 0
+        let second = false
+        const now = () => (second && opened >= 8 ? 1e9 : 0)
+        const first: Reader = async (list, read) => {
+            for (const file of list) {
+                await read(file.path)
+                opened++
+            }
+            return emptyResult()
+        }
+        const later: Reader = async (list, read) => {
+            second = true
+            for (const file of list) {
+                await read(file.path)
+                opened++
+            }
+            return emptyResult()
+        }
+        const sheet = await scanWith(root, { now }, [
+            { ...textReader(first), name: 'first' },
+            { ...textReader(later), name: 'later' },
+        ])
+        expect(sheet.skipped_counts.reader_failed).toBeUndefined()
+        expect(sheet.skipped_counts.deadline).toBe(6)
+        expect(sheet.truncated).toBe(true)
+    })
+
+    it('readers run one after another', async () => {
+        const root = await tempRepo(files)
+        let running = 0
+        let max = 0
+        const make = (name: string) => ({
+            name,
+            owns: (rel: string) => rel.endsWith('.txt'),
+            run: (async (list, read) => {
+                running++
+                max = Math.max(max, running)
+                for (const file of list) await read(file.path)
+                await new Promise((resolve) => setTimeout(resolve, 5))
+                running--
+                return emptyResult()
+            }) as Reader,
+        })
+        await scanWith(root, {}, [make('one'), make('two'), make('three')])
+        expect(max).toBe(1)
+    })
+
+    it('a YAML alias bomb is unparseable, not a hang', async () => {
+        const lines = ['a0: &a0 [x, x, x, x, x, x, x, x, x, x]']
+        for (let i = 1; i < 12; i++) lines.push(`a${i}: &a${i} [${Array(10).fill(`*a${i - 1}`).join(', ')}]`)
+        const started = Date.now()
+        expect(() => parseYamlDocuments(lines.join('\n'))).toThrow(ParseError)
+        expect(Date.now() - started).toBeLessThan(5000)
     })
 })

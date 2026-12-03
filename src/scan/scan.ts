@@ -2,8 +2,9 @@
  * One fact sheet per repository.
  *
  * `scanRepo` walks the repo, runs every reader, merges the units that describe one deployable,
- * and returns a sheet whose lists are sorted by key. Nothing in it depends on the clock, the
- * machine or the order files were read in, so the same commit gives the same sheet.
+ * and returns a sheet whose lists are sorted by key. Unless the scan passes its time limit,
+ * nothing in it depends on the clock, the machine or the order files were read in, so the same
+ * commit gives the same sheet.
  *
  * The scan starts no process and sends nothing: it only reads files under the repo root.
  */
@@ -44,12 +45,23 @@ import {
     type ScanUnit,
     type SkippedPath,
 } from './types.js'
+import { SCAN_DEADLINE_MS } from './limits.js'
 import { isEnvTemplate, readRepoFile, walkRepo, type WalkedFile } from './walk.js'
 
 export interface ScanOptions {
     scopePath?: string
     /** Repo-relative paths the lockfile cites; an oversized file among them counts as a read error. */
     citedPaths?: ReadonlySet<string>
+    /** The clock the walk and the file reads check against the scan's time limit; defaults to `Date.now`. */
+    now?: () => number
+}
+
+/** Thrown by the file reader a scan hands out once the scan has run past its time limit. */
+export class DeadlineError extends Error {
+    constructor() {
+        super('scan deadline passed')
+        this.name = 'DeadlineError'
+    }
 }
 
 /** A reader, its name for the log, and which walked files it would have read. */
@@ -139,7 +151,7 @@ async function buildContexts(files: WalkedFile[], read: (rel: string) => Promise
                 }
             }
         } catch (error) {
-            if (!(error instanceof ParseError)) throw error
+            if (!(error instanceof ParseError) && !(error instanceof DeadlineError)) throw error
         }
     }
     return contexts
@@ -314,11 +326,21 @@ export async function scanRepo(root: string, options: ScanOptions = {}): Promise
 export async function scanWith(root: string, options: ScanOptions, readers: NamedReader[]): Promise<FactSheet> {
     const isReadError = (rel: string) =>
         readers.some((reader) => !reader.catchAll && reader.owns(rel)) || (options.citedPaths?.has(rel) ?? false)
+    const now = options.now ?? Date.now
+    const started = now()
     const walk = await walkRepo(root, {
+        ...(options.now === undefined ? {} : { now: options.now }),
         ...(options.scopePath === undefined ? {} : { scopePath: options.scopePath }),
         isReadError,
     })
-    const read = (rel: string) => readRepoFile(root, rel)
+    const refused = new Set<string>()
+    const read = async (rel: string) => {
+        if (now() - started > SCAN_DEADLINE_MS) {
+            refused.add(rel)
+            throw new DeadlineError()
+        }
+        return readRepoFile(root, rel)
+    }
 
     const results: ReaderResult[] = []
     const skipped: SkippedPath[] = walk.skipped.map((entry) => ({ path: entry.path, reason: entry.reason }))
@@ -328,8 +350,11 @@ export async function scanWith(root: string, options: ScanOptions, readers: Name
         } catch (error) {
             process.stderr.write(`skeletiq-mcp: scan reader ${reader.name} failed (${errorCode(error)})\n`)
             results.push(emptyResult())
+            const cut = error instanceof DeadlineError
             for (const file of walk.files) {
-                if (reader.owns(file.path)) skipped.push({ path: file.path, reason: 'reader_failed' })
+                if (!reader.owns(file.path)) continue
+                if (cut) refused.add(file.path)
+                else skipped.push({ path: file.path, reason: 'reader_failed' })
             }
         }
     }
@@ -337,7 +362,13 @@ export async function scanWith(root: string, options: ScanOptions, readers: Name
         for (const entry of result.skipped) skipped.push({ path: entry.path, reason: entry.reason })
     }
 
-    const contexts = await buildContexts(walk.files, read)
+    const contexts = refused.size > 0 ? new Map<string, string[]>() : await buildContexts(walk.files, read)
+    if (refused.size > 0) {
+        for (let i = skipped.length - 1; i >= 0; i--) {
+            if (refused.has(skipped[i]!.path)) skipped.splice(i, 1)
+        }
+        for (const rel of refused) skipped.push({ path: rel, reason: 'deadline' })
+    }
     const { units: mergedUnits, remap } = mergeUnits(
         dedupeByKey(results.flatMap((result) => result.units)),
         contexts,
@@ -396,6 +427,6 @@ export async function scanWith(root: string, options: ScanOptions, readers: Name
         api_specs: apiSpecs,
         skipped: skippedList,
         skipped_counts: Object.fromEntries(Object.entries(skippedCounts).sort(([a], [b]) => compare(a, b))),
-        truncated: walk.truncated,
+        truncated: walk.truncated || refused.size > 0,
     }
 }
