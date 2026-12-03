@@ -9,7 +9,7 @@ import path from 'node:path'
 import { ParseError, parseYamlDocuments } from '../parsers.js'
 import type { ParsedYaml } from '../parsers.js'
 import type { LineRef, ScanUnit } from '../types.js'
-import { classifyImage } from '../rules/technologies.js'
+import { classifyImage, commandText, isHelper } from '../rules/technologies.js'
 import { emptyResult, errorCode, imageName, isRecord, usesTemplate } from './reader.js'
 import type { Reader, ReaderResult } from './reader.js'
 
@@ -148,12 +148,16 @@ export const readKubernetes: Reader = async (files, read) => {
                     }
                     const key = `k8s:${kind}/${namespace}/${metadata.name}`
                     const firstImage = containers[0]?.image
+                    const first = containers[0]
+                    const command = [commandText(first?.command), commandText(first?.args)].filter((part) => part !== null)
                     const image = typeof firstImage === 'string' ? classifyImage(firstImage) : null
+                    const helper =
+                        typeof firstImage === 'string' && isHelper(firstImage, command.length > 0 ? command.join(' ') : null)
                     pending.unit = {
                         key,
                         canonical_key: key,
                         identity: 'weak',
-                        kind: image?.kind ?? 'service',
+                        kind: helper ? 'service' : (image?.kind ?? 'service'),
                         name: metadata.name,
                         technology: image?.technology ?? imageName(firstImage),
                         state: 'declared',

@@ -10,7 +10,7 @@ import path from 'node:path'
 import { ParseError, parseYamlDocuments } from '../parsers.js'
 import type { ParsedYaml } from '../parsers.js'
 import type { LineRef, ScanConnection, ScanSignal, ScanUnit } from '../types.js'
-import { classifyImage } from '../rules/technologies.js'
+import { classifyImage, commandText, isHelper } from '../rules/technologies.js'
 import { isEnvTemplate } from '../walk.js'
 import { emptyResult, errorCode, escapeRegExp, imageName, isRecord, usesTemplate } from './reader.js'
 import type { Reader, ReaderResult } from './reader.js'
@@ -219,12 +219,14 @@ export const readCompose: Reader = async (files, read) => {
                     if (!evidence) continue
                     const body = isRecord(service) ? service : {}
                     const unitKey = `compose:${name}`
-                    const image = typeof body.image === 'string' ? classifyImage(body.image) : null
+                    const imageText = typeof body.image === 'string' ? body.image : null
+                    const image = imageText !== null ? classifyImage(imageText) : null
+                    const helper = imageText !== null && isHelper(imageText, commandText(body.command))
                     units.push({
                         key: unitKey,
                         canonical_key: unitKey,
                         identity: 'weak',
-                        kind: image?.kind ?? 'service',
+                        kind: helper ? 'service' : (image?.kind ?? 'service'),
                         name,
                         technology: image?.technology ?? imageName(body.image),
                         state: 'declared',

@@ -1,7 +1,7 @@
 /**
  * Which name identifies a unit across scans, and how strongly.
  *
- * A name chosen by the repo (a topic, a queue, a bucket, a database host and name) identifies a
+ * A name chosen by the repo (a topic, a queue, a bucket) identifies a
  * unit on its own. A compose or Kubernetes service name does too, unless it is one of the generic
  * names every repo uses (`db`, `api`, ...), which say what a unit is and not which one.
  */
@@ -33,8 +33,6 @@ export interface UnitResource {
     topic?: string
     queue?: string
     bucket?: string
-    dbHost?: string
-    dbName?: string
 }
 
 export type CanonicalInput = Pick<ScanUnit, 'key' | 'kind' | 'name'> & { resource?: UnitResource }
@@ -51,15 +49,13 @@ export function canonicalKey(unit: CanonicalInput): { canonical_key: string; ide
         if (normalized !== '') return { canonical_key: `${label}:${normalized}`, identity: 'strong' }
     }
 
-    const host = resource.dbHost === undefined ? '' : normalizeName(resource.dbHost)
-    const database = resource.dbName === undefined ? '' : normalizeName(resource.dbName)
-    if (host !== '' && database !== '') return { canonical_key: `database:${host}/${database}`, identity: 'strong' }
-
     const normalized = normalizeName(unit.name)
     if (unit.key.startsWith('third-party:')) {
         return { canonical_key: normalized === '' ? unit.key : `third-party:${normalized}`, identity: 'strong' }
     }
     if (normalized === '') return { canonical_key: unit.key, identity: 'weak' }
+    // `service:` is the namespace of a name-based identity key, not the unit's kind. It must not change when a
+    // kind rule changes, or stored designs would lose their match.
     return {
         canonical_key: `service:${normalized}`,
         identity: GENERIC_NAMES.includes(normalized) ? 'weak' : 'strong',

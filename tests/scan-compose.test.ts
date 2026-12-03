@@ -4,6 +4,7 @@ import path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { canonicalKey } from '../src/scan/keys.js'
 import { readCompose } from '../src/scan/readers/compose.js'
 import { readRepoFile, walkRepo } from '../src/scan/walk.js'
 
@@ -240,5 +241,78 @@ accounts:
         expect(result.connections).toEqual([])
         expect(result.signals).toEqual([])
         expect(result.envNames).toEqual([])
+    })
+
+    it('a postgres image on a service named app is a database', async () => {
+        await put('docker-compose.yml', 'services:\n  app:\n    image: postgres:16\n')
+        const unit = (await run()).units.find((u) => u.name === 'app')
+        expect(unit?.kind).toBe('database')
+        expect(unit?.technology).toBe('PostgreSQL')
+    })
+
+    it('a postgres-backup image is a service', async () => {
+        await put('docker-compose.yml', 'services:\n  db:\n    image: prodrigestivill/postgres-backup-local:16\n')
+        const unit = (await run()).units.find((u) => u.name === 'db')
+        expect(unit?.kind).toBe('service')
+    })
+
+    it('a caddy image is a gateway', async () => {
+        await put('docker-compose.yml', 'services:\n  web:\n    image: caddy:2\n')
+        const unit = (await run()).units.find((u) => u.name === 'web')
+        expect(unit?.kind).toBe('gateway')
+        expect(unit?.technology).toBe('Caddy')
+    })
+
+    it('a changed kind keeps the unit key and canonical key', async () => {
+        const cases: [string, string, string][] = [
+            ['postgres:16', 'app', 'database'],
+            ['redis:7', 'main', 'cache'],
+            ['caddy:2', 'web', 'gateway'],
+            ['nginx:1', 'proxy', 'gateway'],
+            ['kong:3', 'edge', 'gateway'],
+            ['postgres-backup:1', 'db', 'service'],
+            ['flyway/flyway:10', 'migrations', 'service'],
+            ['ghcr.io/acme/api:1', 'api', 'service'],
+        ]
+        for (const [image, name, kind] of cases) {
+            await put('docker-compose.yml', `services:\n  ${name}:\n    image: ${image}\n`)
+            const unit = (await run()).units.find((u) => u.name === name)
+            expect(unit?.kind, image).toBe(kind)
+            expect(unit?.key, image).toBe(`compose:${name}`)
+            expect(unit?.canonical_key, image).toBe(`compose:${name}`)
+            expect(canonicalKey(unit!).canonical_key, image).toBe(`service:${name}`)
+        }
+    })
+
+    it('a helper command makes a service of a known image and keeps its technology', async () => {
+        await put('docker-compose.yml', 'services:\n  db:\n    image: postgres:16\n    command: ["sh", "-c", "pg_dump | restic backup"]\n')
+        let unit = (await run()).units.find((u) => u.name === 'db')
+        expect(unit?.kind).toBe('service')
+        expect(unit?.technology).toBe('PostgreSQL')
+        await put('docker-compose.yml', 'services:\n  nightly:\n    image: postgres:16\n    command: pg_backup.sh\n')
+        unit = (await run()).units.find((u) => u.name === 'nightly')
+        expect(unit?.kind).toBe('service')
+        expect(unit?.technology).toBe('PostgreSQL')
+    })
+
+    it('a database server given settings stays a database', async () => {
+        const commands = [
+            '["postgres", "-c", "shared_preload_libraries=pg_cron"]',
+            '["postgres", "-c", "archive_command=pgbackrest archive-push %p"]',
+            '"postgres -c archive_command=\'wal-g wal-push %p\'"',
+        ]
+        for (const command of commands) {
+            await put('docker-compose.yml', `services:\n  db:\n    image: postgres:16\n    command: ${command}\n`)
+            const unit = (await run()).units.find((u) => u.name === 'db')
+            expect(unit?.kind, command).toBe('database')
+        }
+    })
+
+    it('a registry host or tag that reads as a helper does not change the kind', async () => {
+        for (const image of ['registry.backup.io/postgres:16', 'postgres:16-pg_cron']) {
+            await put('docker-compose.yml', `services:\n  db:\n    image: ${image}\n`)
+            const unit = (await run()).units.find((u) => u.name === 'db')
+            expect(unit?.kind, image).toBe('database')
+        }
     })
 })

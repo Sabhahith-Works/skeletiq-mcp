@@ -154,4 +154,49 @@ describe('readKubernetes', () => {
         expect(result.skipped).toEqual([{ path: 'deploy.yaml', reason: 'reader_failed', code: 'EBOOM' }])
         expect(result.units).toEqual([])
     })
+
+    function deployment(name: string, image: string): string {
+        return `apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: ${name}\nspec:\n  template:\n    spec:\n      containers:\n        - name: c\n          image: ${image}\n`
+    }
+
+    it('a postgres image on a workload named app is a database', async () => {
+        await put('app.yaml', deployment('app', 'postgres:16'))
+        const unit = (await run()).units.find((u) => u.name === 'app')
+        expect(unit?.kind).toBe('database')
+    })
+
+    it('a postgres-backup image is a service', async () => {
+        await put('db.yaml', deployment('db', 'prodrigestivill/postgres-backup-local:16'))
+        const unit = (await run()).units.find((u) => u.name === 'db')
+        expect(unit?.kind).toBe('service')
+    })
+
+    it('a caddy image is a gateway', async () => {
+        await put('web.yaml', deployment('web', 'caddy:2'))
+        const unit = (await run()).units.find((u) => u.name === 'web')
+        expect(unit?.kind).toBe('gateway')
+        expect(unit?.key).toBe('k8s:Deployment/default/web')
+        expect(unit?.canonical_key).toBe('k8s:Deployment/default/web')
+    })
+
+    it('a helper in command or args makes a service of a known image', async () => {
+        const cases: [string, string][] = [
+            ['command', '["sh", "-c", "pg_dump | restic backup"]'],
+            ['args', '["pg_backup.sh"]'],
+        ]
+        for (const [field, value] of cases) {
+            await put('db.yaml', `${deployment('db', 'postgres:16')}          ${field}: ${value}\n`)
+            const unit = (await run()).units.find((u) => u.name === 'db')
+            expect(unit?.kind, field).toBe('service')
+            expect(unit?.technology, field).toBe('PostgreSQL')
+            expect(unit?.key, field).toBe('k8s:Deployment/default/db')
+            expect(unit?.canonical_key, field).toBe('k8s:Deployment/default/db')
+        }
+    })
+
+    it('a database server given settings stays a database', async () => {
+        await put('db.yaml', `${deployment('db', 'postgres:16')}          args: ["-c", "archive_command=wal-g wal-push %p"]\n`)
+        const unit = (await run()).units.find((u) => u.name === 'db')
+        expect(unit?.kind).toBe('database')
+    })
 })

@@ -7,6 +7,8 @@
  * are one character).
  */
 
+import path from 'node:path'
+
 import type { UnitKind } from '../types.js'
 
 export type Ecosystem = 'npm' | 'pypi' | 'go' | 'maven'
@@ -49,12 +51,43 @@ export const IMAGE_RULES: ImageRule[] = [
     { kind: 'gateway', technology: 'NGINX', images: ['nginx', 'bitnami/nginx', 'nginxinc/nginx-unprivileged'] },
     { kind: 'gateway', technology: 'Traefik', images: ['traefik'] },
     { kind: 'gateway', technology: 'Envoy', images: ['envoyproxy/envoy', 'envoy'] },
+    { kind: 'gateway', technology: 'Caddy', images: ['caddy', 'caddy/caddy'] },
+    { kind: 'gateway', technology: 'HAProxy', images: ['haproxy', 'bitnami/haproxy'] },
+    { kind: 'gateway', technology: 'Kong', images: ['kong', 'kong/kong', 'kong/kong-gateway'] },
     { kind: 'database', technology: 'ClickHouse', images: ['clickhouse/clickhouse-server', 'clickhouse-server', 'yandex/clickhouse-server'] },
     { kind: 'database', technology: 'Cassandra', images: ['cassandra', 'bitnami/cassandra'] },
     { kind: 'database', technology: 'DynamoDB Local', images: ['amazon/dynamodb-local'] },
     { kind: 'service', technology: 'LocalStack', images: ['localstack/localstack'] },
     { kind: 'service', technology: 'ZooKeeper', images: ['zookeeper', 'bitnami/zookeeper', 'confluentinc/cp-zookeeper'] },
 ]
+
+/** Image and command text that marks a backup, migration or scheduled job rather than the technology it runs against. */
+export const HELPER_IMAGE_PATTERNS = /backup|pgbackrest|wal-g|restic|migrate|flyway|liquibase|cron/i
+
+/** Server binaries whose command line carries settings for the server itself, not a helper job. */
+export const SERVER_BINARIES: readonly string[] = ['postgres', 'mysqld', 'mariadbd', 'mongod', 'redis-server', 'nginx']
+
+/** True when the command starts a database or proxy server, or is only flags passed to the image's own entrypoint. */
+function startsServer(command: string): boolean {
+    const words = command.trim().split(/\s+/)
+    if (words[0] !== undefined && path.basename(words[0]) === 'docker-entrypoint.sh') words.shift()
+    const first = words[0]
+    if (first === undefined || first === '') return false
+    return first.startsWith('-') || SERVER_BINARIES.includes(path.basename(first))
+}
+
+/** True when the image name (registry and tag removed) or the command reads as a backup, migration or cron helper. */
+export function isHelper(image: string | null, command: string | null): boolean {
+    if (image !== null && HELPER_IMAGE_PATTERNS.test(normalizeImage(image))) return true
+    return command !== null && !startsServer(command) && HELPER_IMAGE_PATTERNS.test(command)
+}
+
+/** A command given as a string or a list of strings, joined into one string; null for anything else. */
+export function commandText(value: unknown): string | null {
+    if (typeof value === 'string') return value
+    if (Array.isArray(value) && value.every((part) => typeof part === 'string')) return value.join(' ')
+    return null
+}
 
 interface DependencyRule extends Classification {
     npm?: string[]
