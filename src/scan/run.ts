@@ -16,7 +16,7 @@ import type { DesignResolver } from '../lib/resolve.js'
 import { failure, guard, ok, type ToolResult } from '../lib/result.js'
 import { ImportProposalFiledSchema, ImportProposalStatusSchema } from '../wire/schemas.js'
 import { citedPaths, readLockfile, writeLockfile, type LockEntry, type Lockfile } from './lockfile.js'
-import { renderPreview } from './preview.js'
+import { DATA_NOTICE, display, renderPreview } from './preview.js'
 import {
     buildProposal,
     capProblems,
@@ -37,6 +37,8 @@ import {
 export const SECTION_PAGE_SIZE = 50
 /** Schema issues listed before the rest are summarised as a count. */
 const ISSUES_SHOWN = 5
+/** Characters of one note kept: the connector's own wording plus two repository values. */
+const NOTE_MAX = 360
 /** Characters of a 422 answer relayed to the caller. */
 const FIELD_ERRORS_MAX_CHARS = 1500
 export const SECTIONS = ['components', 'connections', 'questions', 'units'] as const
@@ -107,10 +109,14 @@ function countBy<T>(items: T[], pick: (item: T) => string): string {
     return counts.size === 0 ? 'none' : [...counts].map(([name, count]) => `${count} ${name}`).join(', ')
 }
 
+function cleanPaths<T extends { path: string | null }>(hits: T[]): T[] {
+    return hits.map((hit) => ({ ...hit, path: hit.path === null ? null : display(hit.path) }))
+}
+
 function describeTarget(target: Target | undefined, note: string | null): string {
     if (target === undefined) return `no target: the server decides${note === null ? '' : ` (${note})`}`
     if (target.project_id) return `project ${target.project_id}`
-    if (target.new_project) return `a new project titled "${target.title ?? ''}"`
+    if (target.new_project) return `a new project titled "${display(target.title)}"`
     return 'no target: the server decides'
 }
 
@@ -283,12 +289,12 @@ export async function runProposeImport(
         if (early !== null) return failure(early)
         const hits = findSecrets(first.request)
         if (hits.length > 0) {
-            return failure(`${describeHits(hits)}\nRemove or rename what is listed, then dry-run again. Nothing was shown or sent.`)
+            return failure(`${describeHits(cleanPaths(hits))}\nRemove or rename what is listed, then dry-run again. Nothing was shown or sent.`)
         }
         if (input.new_project === true && input.project_id === undefined) {
             const titleHits = findSecrets({ title: input.title ?? sheet.repo.name })
             if (titleHits.length > 0) {
-                return failure(`${describeHits(titleHits)}\nChange the project title, then dry-run again. Nothing was shown or sent.`)
+                return failure(`${describeHits(cleanPaths(titleHits))}\nChange the project title, then dry-run again. Nothing was shown or sent.`)
             }
         }
 
@@ -307,8 +313,9 @@ export async function runProposeImport(
 
         if (!sending) {
             const lines = [
+                DATA_NOTICE,
                 `Dry run: nothing was sent and nothing was written. Digest: ${built.digest}`,
-                `Repo: ${request.repo.name}${request.repo.commit ? ` at ${request.repo.commit}` : ''}`,
+                `Repo: ${display(request.repo.name)}${request.repo.commit ? ` at ${display(request.repo.commit)}` : ''}`,
                 `Grouping: ${grouping}`,
                 `Target: ${describeTarget(target, note)}`,
                 `Size: ${bytes} bytes`,
@@ -318,7 +325,7 @@ export async function runProposeImport(
                 `Units: ${(request.units ?? []).length}`,
             ]
             if (sheet.truncated) lines.push(CUT_SHORT_LINE)
-            for (const text of built.problems) lines.push(`Note: ${text}`)
+            for (const text of built.problems) lines.push(`Note: ${display(text, NOTE_MAX)}`)
 
             const structured: Record<string, unknown> = {
                 digest: built.digest,

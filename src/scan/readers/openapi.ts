@@ -12,6 +12,9 @@ import type { ApiSpec } from '../types.js'
 import { emptyResult, errorCode, isRecord, jsonErrorLine } from './reader.js'
 import type { Reader, ReaderResult } from './reader.js'
 
+/** Characters kept of a spec's title and version. */
+const SPEC_TEXT_MAX = 120
+
 const SPEC_EXTENSIONS = new Set(['.json', '.yaml', '.yml'])
 /** A YAML line starting with an `openapi` or `swagger` key, so other YAML files are never parsed. */
 const YAML_HINT = /^\s*["']?(openapi|swagger)["']?\s*:/m
@@ -101,8 +104,8 @@ export const readOpenApi: Reader = async (files, read) => {
             }
             specs.push({
                 path: file.path,
-                title: typeof info.title === 'string' && info.title !== '' ? info.title : null,
-                version: versionOf(info.version, versionLine),
+                title: typeof info.title === 'string' && info.title !== '' ? info.title.slice(0, SPEC_TEXT_MAX) : null,
+                version: versionOf(info.version, versionLine)?.slice(0, SPEC_TEXT_MAX) ?? null,
                 server_hosts: [...hosts].sort(),
                 path_count: isRecord(value.paths) ? Object.keys(value.paths).length : 0,
                 unit_key: null,
