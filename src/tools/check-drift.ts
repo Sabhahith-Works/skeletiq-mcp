@@ -25,8 +25,9 @@ import { MAX_REFS_PER_CLAIM, evidenceRef, resolveRepoRoot, verifyEvidence, type 
 import { factsFromRelease, type DesignResolver } from '../lib/resolve.js'
 import { failure, guard, ok, versionLine } from '../lib/result.js'
 import { MAX_DRIFT_EXTRA_COMPONENTS, MAX_DRIFT_EXTRA_CONNECTIONS, defaultCovers, scanForDrift, type ScanDriftResult } from '../scan/drift.js'
-import { MAX_SCAN_FILES, READ_ERROR_REASONS, SCAN_DEADLINE_MS } from '../scan/limits.js'
+import { MAX_SCAN_FILES, SCAN_DEADLINE_MS, unreadFiles } from '../scan/limits.js'
 import { readRepoRef } from '../scan/git.js'
+import { citedPaths, readLockfile } from '../scan/lockfile.js'
 import { scanRepo } from '../scan/scan.js'
 import { describeHits, findSecrets, type SecretHit } from '../scan/secrets.js'
 import type { FactSheet } from '../scan/types.js'
@@ -428,7 +429,8 @@ async function localScan(
 
     let sheet: FactSheet
     try {
-        sheet = await scanRepo(root)
+        const { lock } = await readLockfile(root)
+        sheet = await scanRepo(root, { citedPaths: citedPaths(lock) })
     } catch (error) {
         return { status: 'skipped', text: `The local scan was skipped: ${error instanceof Error ? error.message : String(error)}. ${RETRY_STEP}` }
     }
@@ -469,15 +471,14 @@ function withheldNote(result: ScanDriftResult, sheet: FactSheet): string | null 
                 : `the ${MAX_SCAN_FILES.toLocaleString('en-US')}-file limit`
         return (
             `The local scan stopped early (${limit}), so no part is reported missing from the code. ` +
-            'Parts it found are reported as usual. To scan everything, pass scope_path for one part of the repo, ' +
-            'or list folders to leave out in .skeletiq/import-ignore.'
+            'Parts it found are reported as usual. To scan everything, list folders to leave out in .skeletiq/import-ignore.'
         )
     }
     if (result.scan_withheld === 'unread_files') {
-        const count = READ_ERROR_REASONS.reduce((sum, reason) => sum + (sheet.skipped_counts[reason] ?? 0), 0)
+        const { count, named } = unreadFiles(sheet)
         return (
-            `The local scan could not read ${count} ${count === 1 ? 'file' : 'files'}, so no part is reported missing from the code. ` +
-            'Parts it found are reported as usual. Fix those files and run check_drift again to check for missing parts.'
+            `The local scan could not read ${count} ${count === 1 ? 'file' : 'files'} it needed${named}, so no part is reported missing from the code. ` +
+            'Parts it found are reported as usual. Add the files you do not want read to .skeletiq/import-ignore, or fix them, then run check_drift again.'
         )
     }
     return null

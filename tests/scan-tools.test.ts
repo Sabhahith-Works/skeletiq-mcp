@@ -2,13 +2,14 @@
  * `scan_repo` and `propose_import` through the harness: what each sends, and when.
  */
 
-import { cp, mkdtemp, rm } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { hashLines } from '../src/scan/lockfile.js'
 import { baseRoutes, fakeApi, startHarness, type FakeApi, type Harness, type ToolCallResult } from './harness.js'
 
 const FIXTURE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'scan-repo')
@@ -94,5 +95,67 @@ describe('propose_import', () => {
 
         expect(result.isError).toBe(true)
         expect(importCalls()).toEqual([])
+    })
+})
+
+describe('oversized files', () => {
+    it('a re-scan answer that withheld gone parts names the unread file and the next step', async () => {
+        await writeFile(path.join(root, 'docker-compose.big.yml'), 'x'.repeat(1_200_000))
+        await harness!.close()
+        api = fakeApi(
+            baseRoutes([
+                { match: 'POST /api/v1/import-proposals', status: 201, body: { ...FILED, kind: 'observation', differences: 1, gone_withheld: 2 } },
+            ]),
+        )
+        harness = await startHarness(api.fetch)
+        const dry = await harness.call('propose_import', { repo_root: root })
+        const sent = await harness.call('propose_import', { repo_root: root, confirm_digest: String(dry.structuredContent?.['digest']) })
+
+        expect(text(sent)).toContain('2 parts were not marked as gone because the scan could not read 1 file (docker-compose.big.yml).')
+        expect(text(sent)).toMatch(/import-ignore.*scan again/)
+    })
+
+    it('a large YAML file the lockfile cites is read-limited as too_large, not large_unread', async () => {
+        await writeFile(path.join(root, 'k8s-big.yaml'), 'x'.repeat(1_200_000))
+        await mkdir(path.join(root, '.skeletiq'), { recursive: true })
+        const lock = {
+            version: 1,
+            commit: null,
+            last_proposal_id: null,
+            project_id: null,
+            entries: { 'service:a': [{ path: 'k8s-big.yaml', start_line: 1, end_line: 1, sha256: hashLines('x') }] },
+            resolutions: {},
+        }
+        await writeFile(path.join(root, '.skeletiq', 'scan.lock.json'), JSON.stringify(lock))
+        const result = await harness!.call('scan_repo', { repo_root: root })
+        const counts = result.structuredContent?.['skipped_counts'] as Record<string, number>
+        expect(counts['too_large']).toBe(1)
+        expect(counts['large_unread']).toBeUndefined()
+    })
+
+    it('a send keeps the lockfile citation of an oversized file it could not read', async () => {
+        await writeFile(path.join(root, 'k8s-big.yaml'), 'x'.repeat(1_200_000))
+        await mkdir(path.join(root, '.skeletiq'), { recursive: true })
+        const lock = {
+            version: 1,
+            commit: null,
+            last_proposal_id: null,
+            project_id: null,
+            entries: { 'service:a': [{ path: 'k8s-big.yaml', start_line: 1, end_line: 1, sha256: hashLines('x') }] },
+            resolutions: {},
+        }
+        const lockPath = path.join(root, '.skeletiq', 'scan.lock.json')
+        await writeFile(lockPath, JSON.stringify(lock))
+
+        const dry = await harness!.call('propose_import', { repo_root: root })
+        await harness!.call('propose_import', { repo_root: root, confirm_digest: String(dry.structuredContent?.['digest']) })
+
+        const written = JSON.parse(await readFile(lockPath, 'utf8')) as { entries: Record<string, { path: string }[]> }
+        expect(Object.values(written.entries).flat().map((entry) => entry.path)).toContain('k8s-big.yaml')
+
+        const scan = await harness!.call('scan_repo', { repo_root: root })
+        const counts = scan.structuredContent?.['skipped_counts'] as Record<string, number>
+        expect(counts['too_large']).toBe(1)
+        expect(counts['large_unread']).toBeUndefined()
     })
 })

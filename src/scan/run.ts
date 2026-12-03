@@ -15,7 +15,7 @@ import { resolveRepoRoot } from '../lib/evidence.js'
 import type { DesignResolver } from '../lib/resolve.js'
 import { failure, guard, ok, type ToolResult } from '../lib/result.js'
 import { ImportProposalFiledSchema, ImportProposalStatusSchema } from '../wire/schemas.js'
-import { readLockfile, writeLockfile, type Lockfile } from './lockfile.js'
+import { citedPaths, readLockfile, writeLockfile, type LockEntry, type Lockfile } from './lockfile.js'
 import { renderPreview } from './preview.js'
 import {
     buildProposal,
@@ -24,7 +24,7 @@ import {
     type ComponentInput,
     type ResolutionInput,
 } from './proposal.js'
-import { READ_ERROR_REASONS } from './limits.js'
+import { unreadFiles } from './limits.js'
 import { scanRepo } from './scan.js'
 import { describeHits, findSecrets } from './secrets.js'
 import {
@@ -67,12 +67,16 @@ export interface ProposeInput extends ScanInput {
 
 type Target = NonNullable<ImportProposalRequest['target']>
 
-async function openRepo(input: ScanInput): Promise<{ root: string; sheet: FactSheet } | ToolResult> {
+async function openRepo(input: ScanInput): Promise<{ root: string; sheet: FactSheet; lock: Lockfile | null } | ToolResult> {
     const requested = input.repo_root ?? process.cwd()
     const root = await resolveRepoRoot(requested)
     if (root === null) return failure(`repo_root ${requested} cannot be read; pass the repository folder.`)
-    const sheet = await scanRepo(root, input.scope_path === undefined ? {} : { scopePath: input.scope_path })
-    return { root, sheet }
+    const { lock } = await readLockfile(root)
+    const sheet = await scanRepo(root, {
+        ...(input.scope_path === undefined ? {} : { scopePath: input.scope_path }),
+        citedPaths: citedPaths(lock),
+    })
+    return { root, sheet, lock }
 }
 
 function isResult(value: unknown): value is ToolResult {
@@ -111,16 +115,25 @@ function describeTarget(target: Target | undefined, note: string | null): string
 }
 
 function withheldLine(count: number, sheet: FactSheet): string {
-    const unread = READ_ERROR_REASONS.some((reason) => (sheet.skipped_counts[reason] ?? 0) > 0)
-    const cause =
+    const { count: unreadCount, named } = unreadFiles(sheet)
+    const unread = unreadCount > 0
+    const unreadText = `${unreadCount} ${unreadCount === 1 ? 'file' : 'files'}${named}`
+    const cause = sheet.truncated
+        ? unread
+            ? `the scan was cut short and could not read ${unreadText}`
+            : 'the scan was cut short'
+        : unread
+          ? `the scan could not read ${unreadText}`
+          : 'the scan was cut short or could not read some files'
+    const advice =
         sheet.truncated && unread
-            ? 'the scan was cut short and could not read some files'
-            : sheet.truncated
-              ? 'the scan was cut short'
-              : unread
-                ? 'the scan could not read some files'
-                : 'the scan was cut short or could not read some files'
-    return `${count} part${count === 1 ? ' was' : 's were'} not marked as gone because ${cause}.`
+            ? ' To scan everything, list folders to leave out in .skeletiq/import-ignore. Add the files you do not want read there too, or fix them, then scan again.'
+            : unread
+              ? ' Add the files you do not want read to .skeletiq/import-ignore, or fix them, then scan again.'
+              : sheet.truncated
+                ? ' To scan everything, list folders to leave out in .skeletiq/import-ignore, then scan again.'
+                : ' Scan again, and list folders or files to leave out in .skeletiq/import-ignore if it persists.'
+    return `${count} part${count === 1 ? ' was' : 's were'} not marked as gone because ${cause}.${advice}`
 }
 
 function fieldErrors(error: SkeletiqApiError): string {
@@ -257,7 +270,7 @@ export async function runProposeImport(
     return guard(async () => {
         const opened = await openRepo(input)
         if (isResult(opened)) return opened
-        const { root, sheet } = opened
+        const { root, sheet, lock } = opened
         const sending = input.confirm_digest !== undefined
 
         const grouping = input.grouping ?? (input.components !== undefined && input.components.length > 0 ? 'agent' : 'scan_only')
@@ -276,7 +289,6 @@ export async function runProposeImport(
             }
         }
 
-        const { lock } = await readLockfile(root)
         const resolved = await resolveTarget(client, resolver, input, sheet, lock)
         if (isResult(resolved)) return resolved
         const { target, note } = resolved
@@ -350,12 +362,22 @@ export async function runProposeImport(
         }
         const filed = parsedFiled.data
 
+        const unreadPaths = new Set(sheet.skipped.filter((entry) => entry.reason === 'too_large').map((entry) => entry.path))
+        const entries: Record<string, LockEntry[]> = {}
+        for (const [key, list] of Object.entries(built.lock.entries)) entries[key] = [...list]
+        if (lock !== null && lock !== undefined) {
+            for (const [key, list] of Object.entries(lock.entries)) {
+                const kept = list.filter((entry) => unreadPaths.has(entry.path))
+                if (kept.length > 0) entries[key] = [...(entries[key] ?? []), ...kept]
+            }
+        }
+
         const next: Lockfile = {
             version: 1,
             commit: sheet.repo.commit,
             last_proposal_id: filed.id,
             project_id: target?.project_id ?? lock?.project_id ?? null,
-            entries: built.lock.entries,
+            entries,
             resolutions: built.lock.resolutions,
         }
         let lockNote: string | null = null

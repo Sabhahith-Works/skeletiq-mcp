@@ -2,10 +2,27 @@ import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const opened = vi.hoisted(() => ({ paths: [] as string[] }))
+vi.mock('node:fs/promises', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>()
+    return {
+        ...actual,
+        open: async (...args: Parameters<typeof actual.open>) => {
+            opened.paths.push(String(args[0]))
+            return actual.open(...args)
+        },
+        readFile: async (...args: Parameters<typeof actual.readFile>) => {
+            opened.paths.push(String(args[0]))
+            return (actual.readFile as (...a: unknown[]) => unknown)(...args) as never
+        },
+    }
+})
 
 import { readHead, readRepoRef } from '../src/scan/git.js'
 import { MAX_SCAN_FILES, SCAN_DEADLINE_MS } from '../src/scan/limits.js'
+import { scanRepo } from '../src/scan/scan.js'
 import { isEnvTemplate, readRepoFile, walkRepo } from '../src/scan/walk.js'
 
 let base: string
@@ -25,6 +42,43 @@ async function put(rel: string, content = 'x'): Promise<void> {
     await mkdir(path.dirname(target), { recursive: true })
     await writeFile(target, content)
 }
+
+const BIG = 'x'.repeat(1_200_000)
+
+describe('oversized files', () => {
+    const reasonOf = (sheet: Awaited<ReturnType<typeof scanRepo>>, rel: string) => sheet.skipped.find((s) => s.path === rel)?.reason
+
+    it('a 1.2 MB package-lock.json, data.json, logo.png and an uncited values.yaml are large_unread', async () => {
+        for (const rel of ['package-lock.json', 'data.json', 'logo.png', 'values.yaml']) await put(rel, BIG)
+        const sheet = await scanRepo(root)
+        for (const rel of ['package-lock.json', 'data.json', 'logo.png', 'values.yaml']) expect(reasonOf(sheet, rel)).toBe('large_unread')
+    })
+
+    it('a 1.2 MB docker-compose.yml is too_large', async () => {
+        await put('docker-compose.yml', BIG)
+        expect(reasonOf(await scanRepo(root), 'docker-compose.yml')).toBe('too_large')
+    })
+
+    it('a 1.2 MB YAML file the lockfile cites is too_large', async () => {
+        await put('values.yaml', BIG)
+        const sheet = await scanRepo(root, { citedPaths: new Set(['values.yaml']) })
+        expect(reasonOf(sheet, 'values.yaml')).toBe('too_large')
+    })
+
+    it('no oversized file is opened', async () => {
+        for (const rel of ['package-lock.json', 'docker-compose.yml']) await put(rel, BIG)
+        await put('docker-compose.small.yml', 'services: {}\n')
+        opened.paths.length = 0
+        const sheet = await scanRepo(root)
+        expect(reasonOf(sheet, 'package-lock.json')).toBe('large_unread')
+        expect(reasonOf(sheet, 'docker-compose.yml')).toBe('too_large')
+        const names = opened.paths.map((p) => path.basename(p))
+        expect(names).not.toContain('package-lock.json')
+        expect(names).not.toContain('docker-compose.yml')
+        expect(names).toContain('docker-compose.small.yml')
+    })
+
+})
 
 describe('walkRepo', () => {
     it('test_walk_stops_at_cap_and_says_so', async () => {

@@ -2,13 +2,14 @@
  * check_drift with the local scan: what it sends, what it leaves out, and what it says.
  */
 
-import { cp, mkdtemp, rm } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { hashLines } from '../src/scan/lockfile.js'
 import type { FactSheet } from '../src/scan/types.js'
 import { PROJECT_ID, baseRoutes, designRoutes, driftRoute, fakeApi, startHarness, type FakeApi, type Harness, type ToolCallResult } from './harness.js'
 
@@ -187,6 +188,77 @@ describe('check_drift scan', () => {
         expect(text(result)).toMatch(/The local scan stopped early \(the 20,000-file limit\), so no part is reported missing/)
     })
 
+    it('a repo with a 1.2 MB package-lock.json still reports a removed part as missing', async () => {
+        await writeFile(path.join(root, 'package-lock.json'), 'x'.repeat(1_200_000))
+        await start([{ id: 'c-gone', name: 'Gone', type: 'service', lifecycle: 'existing', scan_keys: [`${sheet.repo.key}#service:gone`] }])
+        await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [] })
+
+        expect(sent().scan_missing).toEqual(['c-gone'])
+        expect('scan_withheld' in sent()).toBe(false)
+    })
+
+    it('an oversized compose file withholds and the text names that path', async () => {
+        await writeFile(path.join(root, 'docker-compose.big.yml'), 'x'.repeat(1_200_000))
+        await start(
+            [{ id: 'c-gone', name: 'Gone', type: 'service', lifecycle: 'existing', scan_keys: [`${sheet.repo.key}#service:gone`] }],
+            { scan: { withheld: 'unread_files' } },
+        )
+        const result = await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [] })
+
+        expect(sent().scan_withheld).toBe('unread_files')
+        expect(text(result)).toMatch(/could not read 1 file it needed \(docker-compose\.big\.yml\)/)
+    })
+
+    it('more than 5 unread files: the text names the first 5 and how many more', async () => {
+        const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((letter) => `docker-compose.${letter}.yml`)
+        for (const name of names) await writeFile(path.join(root, name), 'x'.repeat(1_200_000))
+        await start([], { scan: { withheld: 'unread_files' } })
+        const result = await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [], scan: true })
+
+        expect(text(result)).toContain(`could not read 7 files it needed (${names.slice(0, 5).join(', ')}, and 2 more)`)
+        expect(text(result)).not.toContain(names[5]!)
+        expect(text(result)).not.toContain(names[6]!)
+    })
+
+    it('a large YAML file the lockfile cites is unread, not gone', async () => {
+        await writeFile(path.join(root, 'k8s-big.yaml'), 'x'.repeat(1_200_000))
+        await mkdir(path.join(root, '.skeletiq'), { recursive: true })
+        const lock = {
+            version: 1,
+            commit: null,
+            last_proposal_id: null,
+            project_id: null,
+            entries: { 'service:gone': [{ path: 'k8s-big.yaml', start_line: 1, end_line: 1, sha256: hashLines('x') }] },
+            resolutions: {},
+        }
+        await writeFile(path.join(root, '.skeletiq', 'scan.lock.json'), JSON.stringify(lock))
+        await start(
+            [{ id: 'c-gone', name: 'Gone', type: 'service', lifecycle: 'existing', scan_keys: [`${sheet.repo.key}#service:gone`] }],
+            { scan: { withheld: 'unread_files' } },
+        )
+        const result = await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [], scan: true })
+
+        expect(sent().scan_withheld).toBe('unread_files')
+        expect('scan_missing' in sent()).toBe(false)
+        expect(text(result)).toContain('k8s-big.yaml')
+    })
+
+    it('neither withheld text mentions scope_path', async () => {
+        override = (s) => ({ ...s, truncated: true })
+        await start([], { scan: { withheld: 'cut_short' } })
+        const cut = await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [], scan: true })
+        expect(text(cut)).toMatch(/stopped early/)
+        expect(text(cut)).not.toMatch(/scope_path/)
+        await harness!.close()
+        harness = undefined
+
+        override = (s) => ({ ...s, skipped_counts: { ...s.skipped_counts, unparseable: 1 } })
+        await start([], { scan: { withheld: 'unread_files' } })
+        const unread = await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [], scan: true })
+        expect(text(unread)).toMatch(/could not read/)
+        expect(text(unread)).not.toMatch(/scope_path/)
+    })
+
     it('test_unread_file_reports_nothing_missing', async () => {
         override = (s) => ({ ...s, skipped_counts: { ...s.skipped_counts, unparseable: 1 } })
         await start(
@@ -198,7 +270,7 @@ describe('check_drift scan', () => {
         const body = sent()
         expect('scan_missing' in body).toBe(false)
         expect(body.scan_withheld).toBe('unread_files')
-        expect(text(result)).toMatch(/could not read 1 file, so no part is reported missing/)
+        expect(text(result)).toMatch(/could not read 1 file it needed, so no part is reported missing/)
     })
 
     it('test_secret_in_scan_extra_drops_scan_fields', async () => {
@@ -439,5 +511,70 @@ describe('check_drift default covers', () => {
         await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [] })
 
         expect(sent().covers).toBeNull()
+    })
+})
+
+describe('re-scan answer when the scan was cut short', () => {
+    it('names the unread file and says how to scan everything', async () => {
+        override = (s) => ({
+            ...s,
+            truncated: true,
+            skipped: [...s.skipped, { path: 'deploy/big.yml', reason: 'too_large' }],
+            skipped_counts: { ...s.skipped_counts, too_large: 1 },
+        })
+        api = fakeApi(
+            baseRoutes([
+                {
+                    match: 'POST /api/v1/import-proposals',
+                    status: 201,
+                    body: {
+                        id: 'p-new',
+                        kind: 'observation',
+                        status: 'pending',
+                        replaced: false,
+                        review_url: 'https://app.test.invalid/import/p-new',
+                        counts: { components: 3 },
+                        expires_at: null,
+                        differences: 1,
+                        gone_withheld: 2,
+                    },
+                },
+            ]),
+        )
+        harness = await startHarness(api.fetch)
+        const dry = await harness.call('propose_import', { repo_root: root })
+        const result = await harness.call('propose_import', { repo_root: root, confirm_digest: String(dry.structuredContent?.['digest']) })
+
+        expect(text(result)).toContain('the scan was cut short and could not read 1 file (deploy/big.yml)')
+        expect(text(result)).toContain('import-ignore')
+    })
+
+    it('gives a next step when the scan was only cut short', async () => {
+        override = (s) => ({ ...s, truncated: true })
+        api = fakeApi(
+            baseRoutes([
+                {
+                    match: 'POST /api/v1/import-proposals',
+                    status: 201,
+                    body: {
+                        id: 'p-new',
+                        kind: 'observation',
+                        status: 'pending',
+                        replaced: false,
+                        review_url: 'https://app.test.invalid/import/p-new',
+                        counts: { components: 3 },
+                        expires_at: null,
+                        differences: 1,
+                        gone_withheld: 2,
+                    },
+                },
+            ]),
+        )
+        harness = await startHarness(api.fetch)
+        const dry = await harness.call('propose_import', { repo_root: root })
+        const result = await harness.call('propose_import', { repo_root: root, confirm_digest: String(dry.structuredContent?.['digest']) })
+
+        expect(text(result)).toContain('because the scan was cut short.')
+        expect(text(result)).toContain('To scan everything, list folders to leave out in .skeletiq/import-ignore, then scan again.')
     })
 })

@@ -1,3 +1,6 @@
+import { SKIPPED_PATHS_SHOWN } from './preview.js'
+import type { FactSheet } from './types.js'
+
 export const MAX_SCAN_FILES = 20_000
 export const MAX_SCAN_FILE_BYTES = 1_000_000
 export const MAX_SCAN_DEPTH = 12
@@ -42,6 +45,7 @@ export const SKIP_REASONS = [
     'symlink',
     'binary',
     'too_large',
+    'large_unread',
     'not_utf8',
     'unreadable',
     'file_cap',
@@ -62,3 +66,12 @@ export const READ_ERROR_REASONS: readonly SkipReason[] = [
     'reader_failed',
     'unrendered',
 ]
+
+/** How many distinct files the scan could not read, and those paths as " (a, b, and k more)" (empty when none are listed). */
+export function unreadFiles(sheet: FactSheet): { count: number; named: string } {
+    const paths = [...new Set(sheet.skipped.filter((entry) => READ_ERROR_REASONS.includes(entry.reason as SkipReason)).map((entry) => entry.path))]
+    const count = paths.length > 0 ? paths.length : READ_ERROR_REASONS.reduce((sum, reason) => sum + (sheet.skipped_counts[reason] ?? 0), 0)
+    const more = count - Math.min(paths.length, SKIPPED_PATHS_SHOWN)
+    const named = paths.length === 0 ? '' : ` (${paths.slice(0, SKIPPED_PATHS_SHOWN).join(', ')}${more > 0 ? `, and ${more} more` : ''})`
+    return { count, named }
+}

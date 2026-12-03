@@ -16,7 +16,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     }
 })
 
-import { hashLines, LOCKFILE_PATH, readLockfile, staleEntries, writeLockfile, type Lockfile } from '../src/scan/lockfile.js'
+import { citedPaths, hashLines, LOCKFILE_PATH, readLockfile, staleEntries, writeLockfile, type Lockfile } from '../src/scan/lockfile.js'
 
 let root: string
 beforeEach(async () => {
@@ -81,5 +81,15 @@ describe('lockfile', () => {
         expect(await readFile(path.join(root, LOCKFILE_PATH), 'utf8')).not.toContain('quote')
         await writeFile(path.join(root, 'a.ts'), 'changed\nsecond\n')
         expect(await staleEntries(root, saved)).toEqual(['u1'])
+    })
+})
+
+describe('citedPaths', () => {
+    it('lists the path of every entry, and is empty for no lockfile', () => {
+        const entry = (file: string) => ({ path: file, start_line: 1, end_line: 2, sha256: 'a' })
+        expect(citedPaths(lock({ entries: { u1: [entry('a.yaml'), entry('b.yaml')], u2: [entry('a.yaml')] } }))).toEqual(
+            new Set(['a.yaml', 'b.yaml']),
+        )
+        expect(citedPaths(null).size).toBe(0)
     })
 })

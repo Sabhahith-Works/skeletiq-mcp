@@ -51,6 +51,16 @@ function isEntry(value: unknown): value is LockEntry {
     )
 }
 
+/** The path of every entry in the lockfile; empty when there is none. */
+export function citedPaths(lock: Lockfile | null): Set<string> {
+    const paths = new Set<string>()
+    if (lock === null) return paths
+    for (const entries of Object.values(lock.entries)) {
+        for (const entry of entries) paths.add(entry.path)
+    }
+    return paths
+}
+
 export async function readLockfile(root: string): Promise<{ lock: Lockfile | null; problem: string | null }> {
     let text: string
     try {

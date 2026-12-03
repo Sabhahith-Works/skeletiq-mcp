@@ -48,6 +48,8 @@ import { isEnvTemplate, readRepoFile, walkRepo, type WalkedFile } from './walk.j
 
 export interface ScanOptions {
     scopePath?: string
+    /** Repo-relative paths the lockfile cites; an oversized file among them counts as a read error. */
+    citedPaths?: ReadonlySet<string>
 }
 
 /** A reader, its name for the log, and which walked files it would have read. */
@@ -55,6 +57,8 @@ export interface NamedReader {
     name: string
     run: Reader
     owns: (rel: string) => boolean
+    /** True when the reader owns files by extension alone, so owning a file says nothing about its name. */
+    catchAll?: boolean
 }
 
 const base = (rel: string) => path.posix.basename(rel)
@@ -63,7 +67,7 @@ const isYaml = (rel: string) => /\.ya?ml$/i.test(rel)
 export const READERS: NamedReader[] = [
     { name: 'compose', run: readCompose, owns: (rel) => /^(docker-)?compose.*\.ya?ml$/i.test(base(rel)) },
     { name: 'dockerfile', run: readDockerfiles, owns: (rel) => base(rel).startsWith('Dockerfile') },
-    { name: 'kubernetes', run: readKubernetes, owns: isYaml },
+    { name: 'kubernetes', run: readKubernetes, owns: isYaml, catchAll: true },
     {
         name: 'manifests',
         run: readManifests,
@@ -72,7 +76,7 @@ export const READERS: NamedReader[] = [
     },
     { name: 'env', run: readEnvNames, owns: isEnvTemplate },
     { name: 'spring', run: readSpringConfig, owns: isSpringConfig },
-    { name: 'openapi', run: readOpenApi, owns: (rel) => /\.(json|ya?ml)$/i.test(rel) },
+    { name: 'openapi', run: readOpenApi, owns: (rel) => /\.(json|ya?ml)$/i.test(rel), catchAll: true },
     { name: 'terraform', run: readTerraform, owns: (rel) => /\.tf$/i.test(rel) },
 ]
 
@@ -308,7 +312,12 @@ export async function scanRepo(root: string, options: ScanOptions = {}): Promise
 
 /** `scanRepo` with the readers chosen by the caller. */
 export async function scanWith(root: string, options: ScanOptions, readers: NamedReader[]): Promise<FactSheet> {
-    const walk = await walkRepo(root, options.scopePath === undefined ? {} : { scopePath: options.scopePath })
+    const isReadError = (rel: string) =>
+        readers.some((reader) => !reader.catchAll && reader.owns(rel)) || (options.citedPaths?.has(rel) ?? false)
+    const walk = await walkRepo(root, {
+        ...(options.scopePath === undefined ? {} : { scopePath: options.scopePath }),
+        isReadError,
+    })
     const read = (rel: string) => readRepoFile(root, rel)
 
     const results: ReaderResult[] = []

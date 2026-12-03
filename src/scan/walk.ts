@@ -37,6 +37,8 @@ export interface WalkResult {
 export interface WalkOptions {
     scopePath?: string
     now?: () => number
+    /** Whether an oversized file counts as a read error (`too_large`) rather than `large_unread`. */
+    isReadError?: (rel: string) => boolean
 }
 
 const IGNORE_FILES = ['.gitignore', '.skeletiq/import-ignore']
@@ -115,6 +117,7 @@ function isIgnored(layers: IgnoreLayer[], rel: string, isDir: boolean): boolean 
 
 export async function walkRepo(root: string, options: WalkOptions = {}): Promise<WalkResult> {
     const now = options.now ?? Date.now
+    const isReadError = options.isReadError ?? (() => true)
     const started = now()
     const realRoot = await resolveRepoRoot(root)
     if (realRoot === null) throw new Error('repository not found')
@@ -215,7 +218,7 @@ export async function walkRepo(root: string, options: WalkOptions = {}): Promise
                 const info = await lstat(path.join(realRoot, rel))
                 if (info.isSymbolicLink()) dropped('symlink', rel)
                 else if (!info.isFile()) continue
-                else if (info.size > MAX_SCAN_FILE_BYTES) dropped('too_large', rel)
+                else if (info.size > MAX_SCAN_FILE_BYTES) dropped(isReadError(rel) ? 'too_large' : 'large_unread', rel)
                 else files.push({ path: rel, size: info.size })
             } catch (error) {
                 dropped('unreadable', rel, codeOf(error))
