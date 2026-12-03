@@ -4,7 +4,9 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 import { readDockerfiles } from '../src/scan/readers/dockerfile.js'
+import { readEnvNames } from '../src/scan/readers/env.js'
 import { readManifests } from '../src/scan/readers/manifests.js'
+import { THIRD_PARTY_SERVICES, matchDependency } from '../src/scan/rules/third-party.js'
 import { classifyDependency, classifyImage } from '../src/scan/rules/technologies.js'
 import { readRepoFile, walkRepo } from '../src/scan/walk.js'
 
@@ -213,5 +215,92 @@ describe('readDockerfiles', () => {
         const result = await readDockerfiles(walked.files, async () => null)
         expect(result.units).toEqual([])
         expect(result.skipped).toContainEqual({ path: 'svc/Dockerfile', reason: 'unreadable' })
+    })
+})
+
+describe('manifest connections to third-party providers', () => {
+    const pkg = (deps: Record<string, string>): string =>
+        JSON.stringify({ name: 'svc', scripts: { start: 'node index.js' }, dependencies: deps }, null, 2)
+    const run = (contents: Record<string, string>) =>
+        readManifests(
+            Object.keys(contents).map((p) => ({ path: p, size: 1 })),
+            async (rel) => contents[rel] ?? null,
+        )
+
+    it('a stripe dependency connects the unit to Stripe with the manifest line', async () => {
+        const result = await run({ 'package.json': pkg({ stripe: '^14.0.0' }) })
+        expect(result.connections).toEqual([
+            {
+                key: 'manifest:.->third-party:Stripe',
+                source: 'manifest:.',
+                target: 'third-party:Stripe',
+                protocol: 'https',
+                evidence: [{ path: 'package.json', start_line: 7, end_line: 7, match: { token: 'stripe', in: 'lines' } }],
+            },
+        ])
+    })
+
+    it('an env template match alone makes no connection', async () => {
+        const contents: Record<string, string> = { 'package.json': pkg({ express: '^4.0.0' }), '.env.example': 'STRIPE_SECRET_KEY=\n' }
+        const files = Object.keys(contents).map((p) => ({ path: p, size: 1 }))
+        const read = async (rel: string) => contents[rel] ?? null
+        const manifests = await readManifests(files, read)
+        const env = await readEnvNames(files, read)
+        const all = [...manifests.units, ...env.units]
+        expect(all.some((u) => u.key === 'third-party:Stripe')).toBe(true)
+        expect([...manifests.connections, ...env.connections]).toEqual([])
+    })
+
+    it('a provider listed twice in one unit makes one connection citing the first line', async () => {
+        const result = await run({ 'package.json': pkg({ stripe: '^14.0.0', '@stripe/stripe-js': '^2.0.0' }) })
+        expect(result.connections).toHaveLength(1)
+        expect(result.connections[0]?.key).toBe('manifest:.->third-party:Stripe')
+        expect(result.connections[0]?.evidence).toEqual([{ path: 'package.json', start_line: 7, end_line: 7, match: { token: 'stripe', in: 'lines' } }])
+    })
+
+    it('a go.mod indirect requirement makes no connection, a direct one does', async () => {
+        const gomod = [
+            'module example.com/svc',
+            '',
+            'require (',
+            '\tgithub.com/gin-gonic/gin v1.9.0',
+            '\tgithub.com/getsentry/sentry-go v0.28.0 // indirect',
+            '\tgithub.com/stripe/stripe-go/v76 v76.0.0',
+            ')',
+        ].join('\n')
+        const result = await run({ 'go.mod': gomod })
+        expect(result.connections.map((c) => c.target)).toEqual(['third-party:Stripe'])
+    })
+
+    it('a single-line go.mod indirect requirement makes no connection', async () => {
+        const gomod = ['module example.com/svc', 'require github.com/gin-gonic/gin v1.9.0', 'require github.com/getsentry/sentry-go v0.28.0 // indirect'].join('\n')
+        const result = await run({ 'go.mod': gomod })
+        expect(result.connections).toEqual([])
+    })
+
+    it('two units listing the same provider get one connection each', async () => {
+        const result = await run({ 'a/package.json': pkg({ stripe: '1' }), 'b/package.json': pkg({ stripe: '1' }) })
+        expect(result.connections.map((c) => c.source).sort()).toEqual(['manifest:a', 'manifest:b'])
+        expect(result.connections.every((c) => c.target === 'third-party:Stripe')).toBe(true)
+    })
+
+    it('each catalogue entry matches its listed packages', () => {
+        for (const service of THIRD_PARTY_SERVICES) {
+            for (const [ecosystem, names] of Object.entries(service.dependencies)) {
+                for (const name of names) {
+                    expect(matchDependency(ecosystem as keyof typeof service.dependencies, name)?.name, `${service.name} ${ecosystem} ${name}`).toBe(
+                        service.name,
+                    )
+                }
+            }
+        }
+    })
+
+    it('adds the five providers with their SDK packages', () => {
+        expect(matchDependency('npm', 'cloudinary')?.name).toBe('Cloudinary')
+        expect(matchDependency('npm', 'pusher')?.name).toBe('Pusher')
+        expect(matchDependency('npm', '@aws-sdk/client-sqs')?.name).toBe('AWS SQS')
+        expect(matchDependency('npm', '@aws-sdk/client-sns')?.name).toBe('AWS SNS')
+        expect(matchDependency('npm', '@aws-sdk/client-ses')?.name).toBe('AWS SES')
     })
 })

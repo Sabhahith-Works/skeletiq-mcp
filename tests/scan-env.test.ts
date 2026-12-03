@@ -17,8 +17,8 @@ async function run(reader: typeof readEnvNames) {
 }
 
 describe('third-party table', () => {
-    it('lists 43 services', () => {
-        expect(THIRD_PARTY_SERVICES).toHaveLength(43)
+    it('lists 48 services', () => {
+        expect(THIRD_PARTY_SERVICES).toHaveLength(48)
     })
 
     it('matches a prefix followed by an underscore or the end of the name, nothing fuzzier', () => {

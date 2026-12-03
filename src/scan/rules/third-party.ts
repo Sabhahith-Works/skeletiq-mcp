@@ -63,6 +63,11 @@ export const THIRD_PARTY_SERVICES: ThirdPartyService[] = [
     { name: 'Intercom', envPrefixes: ['INTERCOM'], dependencies: { npm: ['intercom-client'], pypi: ['python-intercom'], go: none, maven: ['intercom-java'] } },
     { name: 'LaunchDarkly', envPrefixes: ['LAUNCHDARKLY'], dependencies: { npm: ['launchdarkly-node-server-sdk', '@launchdarkly/node-server-sdk'], pypi: ['launchdarkly-server-sdk'], go: ['github.com/launchdarkly/go-server-sdk', 'github.com/launchdarkly/go-server-sdk/v6', 'github.com/launchdarkly/go-server-sdk/v7'], maven: ['launchdarkly-java-server-sdk'] } },
     { name: 'Pinecone', envPrefixes: ['PINECONE'], dependencies: { npm: ['@pinecone-database/pinecone'], pypi: ['pinecone', 'pinecone-client'], go: ['github.com/pinecone-io/go-pinecone'], maven: ['pinecone-client'] } },
+    { name: 'Cloudinary', envPrefixes: ['CLOUDINARY'], dependencies: { npm: ['cloudinary'], pypi: ['cloudinary'], go: ['github.com/cloudinary/cloudinary-go', 'github.com/cloudinary/cloudinary-go/v2'], maven: ['cloudinary-http44', 'cloudinary-core'] } },
+    { name: 'Pusher', envPrefixes: ['PUSHER'], dependencies: { npm: ['pusher', 'pusher-js'], pypi: ['pusher'], go: ['github.com/pusher/pusher-http-go', 'github.com/pusher/pusher-http-go/v5'], maven: ['pusher-http-java'] } },
+    { name: 'AWS SQS', envPrefixes: ['AWS_SQS', 'SQS'], dependencies: { npm: ['@aws-sdk/client-sqs'], pypi: none, go: ['github.com/aws/aws-sdk-go-v2/service/sqs'], maven: ['aws-java-sdk-sqs', 'sqs'] } },
+    { name: 'AWS SNS', envPrefixes: ['AWS_SNS', 'SNS'], dependencies: { npm: ['@aws-sdk/client-sns'], pypi: none, go: ['github.com/aws/aws-sdk-go-v2/service/sns'], maven: ['aws-java-sdk-sns', 'sns'] } },
+    { name: 'AWS SES', envPrefixes: ['AWS_SES', 'SES'], dependencies: { npm: ['@aws-sdk/client-ses', '@aws-sdk/client-sesv2'], pypi: none, go: ['github.com/aws/aws-sdk-go-v2/service/ses', 'github.com/aws/aws-sdk-go-v2/service/sesv2'], maven: ['aws-java-sdk-ses', 'aws-java-sdk-sesv2', 'ses', 'sesv2'] } },
 ]
 
 const PREFIX_INDEX: { prefix: string; service: ThirdPartyService }[] = THIRD_PARTY_SERVICES.flatMap((service) =>

@@ -5,7 +5,9 @@
  * `FRAMEWORK_DEPENDENCIES`; a manifest with neither is a library and yields no unit. A client
  * library dependency is a `dependency` signal on the unit, never a unit or a store of its own.
  * A dependency that names a third-party service from `THIRD_PARTY_SERVICES` yields an `observed`
- * unit keyed `third-party:<service>`, whether or not its directory is a unit.
+ * unit keyed `third-party:<service>`, whether or not its directory is a unit. When its directory is
+ * a unit, the dependency also yields one `https` connection from that unit to the service, cited at
+ * the manifest line; a go.mod requirement marked `// indirect` yields no connection.
  * A Gradle module states no name of its own: it is named after its directory, and the line of a
  * `settings.gradle(.kts)` in it or above it that holds that name is cited. A Gradle build whose own
  * settings file includes other projects is a multi-project root and, like a Maven parent with
@@ -28,6 +30,8 @@ const SOURCE = 'manifest'
 interface Dependency {
     name: string
     line: number
+    /** A go.mod requirement marked `// indirect`. */
+    indirect?: boolean
 }
 
 interface Manifest {
@@ -174,12 +178,13 @@ function parseGo(rel: string, lines: string[]): Parsed {
     let inBlock = false
     lines.forEach((raw, index) => {
         const line = raw.replace(/\/\/.*$/, '').trim()
+        const indirect = /\/\/\s*indirect\b/.test(raw)
         if (line === '') return
         if (inBlock) {
             if (line.startsWith(')')) inBlock = false
             else {
                 const name = line.split(/\s+/)[0]
-                if (name) dependencies.push({ name, line: index + 1 })
+                if (name) dependencies.push(indirect ? { name, line: index + 1, indirect } : { name, line: index + 1 })
             }
             return
         }
@@ -194,7 +199,7 @@ function parseGo(rel: string, lines: string[]): Parsed {
             return
         }
         const single = /^require\s+(\S+)\s+\S+/.exec(line)
-        if (single?.[1]) dependencies.push({ name: single[1], line: index + 1 })
+        if (single?.[1]) dependencies.push(indirect ? { name: single[1], line: index + 1, indirect } : { name: single[1], line: index + 1 })
     })
     if (module === null) return { unparseable: 1 }
     const segments = (module as string).split('/')
@@ -416,6 +421,23 @@ export const readManifests: Reader = async (files, read) => {
                     name: dep.name,
                     hint: client.technology,
                     evidence: [ref(manifest.rel, dep.line)],
+                })
+            }
+        }
+        const providers = new Set<string>()
+        for (const manifest of state.manifests) {
+            for (const dep of manifest.dependencies) {
+                if (dep.indirect) continue
+                const service = matchDependency(manifest.ecosystem, dep.name)
+                if (!service || providers.has(service.name)) continue
+                providers.add(service.name)
+                const target = `third-party:${service.name}`
+                result.connections.push({
+                    key: `${key}->${target}`,
+                    source: key,
+                    target,
+                    protocol: 'https',
+                    evidence: [ref(manifest.rel, dep.line, dep.name)],
                 })
             }
         }

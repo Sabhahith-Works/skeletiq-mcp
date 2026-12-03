@@ -730,3 +730,17 @@ describe('failure paths', () => {
         await untouched()
     })
 })
+
+describe('question text', () => {
+    it('no question text contains a unit key', async () => {
+        const manifestUnit = unit('.', { key: 'manifest:.', canonical_key: 'manifest:.', name: 'root', source: 'manifests' })
+        const orphan: ScanSignal = { ...signal('ghost', 'DB_HOST'), key: 'signal:k8s:ghost:DB_HOST', from: 'k8s:ghost' }
+        const rootSignal: ScanSignal = { ...signal('.', 'CACHE_HOST'), key: 'signal:manifest:.:CACHE_HOST', from: 'manifest:.' }
+        held.sheet = sheet({ units: [manifestUnit, unit('api')], signals: [rootSignal, orphan, signal('api', 'DB_HOST')] })
+        const { request } = await buildProposal(root, held.sheet as FactSheet, { grouping: 'scan_only' })
+        const texts = (request.open_questions ?? []).map((q) => q.text)
+        expect(texts.length).toBeGreaterThan(0)
+        for (const text of texts) expect(text).not.toMatch(/\b(manifest|compose|k8s):/)
+        expect(texts.some((t) => t.startsWith('shop may depend on'))).toBe(true)
+    })
+})

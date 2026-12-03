@@ -248,7 +248,12 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
     const unitEvidence = new Map<string, CodeEvidence[]>()
     for (const unit of sheet.units) unitEvidence.set(unit.key, await evidenceOf(root, unit.evidence, [unit.name]))
     const evidenceFor = (unit: ScanUnit): CodeEvidence[] => unitEvidence.get(unit.key) ?? []
-    const ownerName = (signal: ScanSignal): string => byKey.get(signal.from)?.name ?? signal.from
+    const ownerName = (signal: ScanSignal): string => {
+        const owner = byKey.get(signal.from)
+        const bare = signal.from.replace(/^[a-z0-9-]+:/, '')
+        if (owner === undefined) return bare === '.' ? sheet.repo.name : bare
+        return signal.from.endsWith(':.') && owner.name === 'root' ? sheet.repo.name : owner.name
+    }
     // A signal's citations are checked against the name it carries (a variable or a package).
     const signalEvidence = new Map<string, CodeEvidence[]>()
     for (const signal of sheet.signals) signalEvidence.set(signal.key, await evidenceOf(root, signal.evidence, [signal.name]))
