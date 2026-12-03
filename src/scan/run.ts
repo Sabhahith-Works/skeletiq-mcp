@@ -191,6 +191,13 @@ function refused(error: unknown, when: 'target' | 'send'): ToolResult {
     }
     if (!(error instanceof SkeletiqApiError)) throw error
     const detail = error.detail !== undefined && !Array.isArray(error.detail) ? error.detail : undefined
+    if (error.code === 'CODE_IMPORT_PAUSED') {
+        return failure(
+            when === 'send'
+                ? 'Code import is paused on this server right now. Nothing was sent and nothing was saved. Try again later.'
+                : 'Code import is paused on this server right now. Nothing was looked up or sent. Try again later.',
+        )
+    }
     if (error.status === 403) {
         const scope = detail?.['required_scope']
         if (scope === 'import') {

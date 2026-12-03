@@ -673,8 +673,11 @@ export const UnknownIdSchema = z.looseObject({
 /** Who put an extra in a drift report: the agent itself, or the local scan. Absent from older servers. */
 const FoundByEnum = z.enum(['agent', 'scan'])
 
-/** Why a scan sent no part as no longer found: it stopped early, or some files could not be read. */
-const ScanWithheldEnum = z.enum(['cut_short', 'unread_files'])
+/**
+ * Why a scan sent no part as no longer found: it stopped early, or some files could not be read.
+ * `paused` is set only by the server, while import is paused.
+ */
+const ScanWithheldEnum = z.enum(['cut_short', 'unread_files', 'paused'])
 
 /** What the local scan found, beside the agent's own report and never merged into it. */
 const DriftScanSchema = z.looseObject({
@@ -684,7 +687,7 @@ const DriftScanSchema = z.looseObject({
     /** Already-running parts the scan no longer found. */
     not_found_existing: z.array(ComponentRefSchema).optional(),
     /** Set when no part was judged no longer found, and why. */
-    withheld: ScanWithheldEnum.nullable().optional(),
+    withheld: ScanWithheldEnum.nullable().optional().catch(undefined),
 })
 
 export const DriftSchema = z.looseObject({

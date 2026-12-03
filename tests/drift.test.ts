@@ -352,10 +352,14 @@ describe('the scan block on the wire', () => {
         expect(parsed.extra_connections[0]?.found_by).toBe('agent')
     })
 
-    it('accepts both causes for withholding gone parts, and refuses any other', () => {
-        for (const withheld of ['cut_short', 'unread_files', null]) {
-            expect(DriftSchema.safeParse({ ...base, scan: { withheld } }).success).toBe(true)
+    it('keeps each known cause for withholding gone parts, and drops an unknown one', () => {
+        for (const withheld of ['cut_short', 'unread_files', 'paused', null]) {
+            const parsed = DriftSchema.safeParse({ ...base, scan: { withheld } })
+            expect(parsed.success).toBe(true)
+            expect(parsed.data?.scan?.withheld).toBe(withheld)
         }
-        expect(DriftSchema.safeParse({ ...base, scan: { withheld: 'timed_out' } }).success).toBe(false)
+        const unknown = DriftSchema.safeParse({ ...base, scan: { withheld: 'timed_out' } })
+        expect(unknown.success).toBe(true)
+        expect(unknown.data?.scan?.withheld).toBeUndefined()
     })
 })

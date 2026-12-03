@@ -250,6 +250,17 @@ describe('configuration', () => {
         expect(() => readConfig({} as NodeJS.ProcessEnv)).toThrow(/Settings → Agent access/)
     })
 
+    it('names read and import in the missing-key scope sentence', () => {
+        let message = ''
+        try {
+            readConfig({} as NodeJS.ProcessEnv)
+        } catch (error) {
+            message = (error as Error).message
+        }
+        expect(message).toContain('needs the "read" scope to read designs, or "import" alone to propose an existing codebase')
+        expect(message).not.toMatch(/at minimum/)
+    })
+
     it('tolerates the URL forms people actually type', () => {
         expect(normalizeApiUrl(undefined)).toBe(DEFAULT_API_URL)
         expect(normalizeApiUrl('https://api.example.com/')).toBe('https://api.example.com')

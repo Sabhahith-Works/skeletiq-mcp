@@ -299,12 +299,17 @@ export function registerCheckDrift(server: McpServer, client: SkeletiqClient, re
                         if (foundNew.length) lines.push(`- Parts still to build that are in the code (${foundNew.length}): ${named(foundNew)}`)
                         if (notFound.length) lines.push(`- No longer found in code (${notFound.length}): ${named(notFound)}`)
                     }
-                    if (sheetNote) lines.push('', sheetNote)
+                    if (sheetNote && report.scan.withheld !== 'paused') lines.push('', sheetNote)
                 }
                 if (outcome.status === 'skipped' || outcome.status === 'refused') {
                     lines.push('', outcome.text)
                 }
-                if (scanned) {
+                if (scanned && report.scan?.withheld === 'paused') {
+                    lines.push(
+                        '',
+                        'Code import is paused on this server, so what the local scan found was left out of this report. Your own report was recorded.',
+                    )
+                } else if (scanned) {
                     const names = [
                         ...sentScanComponents.map((extra) => extra.name),
                         ...sentScanConnections.map((edge) => `${edge.source} → ${edge.target}`),
@@ -317,7 +322,7 @@ export function registerCheckDrift(server: McpServer, client: SkeletiqClient, re
                         `Sent from the local scan: ${sentScanComponents.length} parts and ${sentScanConnections.length} connections the design does not have${detail}. Pass scan: false to send only your own report.`,
                     )
                 }
-                if (leftOut > 0) {
+                if (leftOut > 0 && report.scan?.withheld !== 'paused') {
                     lines.push(`${leftOut} item(s) the scan found were left out of the report to stay within its limits.`)
                 }
 

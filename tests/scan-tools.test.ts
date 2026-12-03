@@ -305,6 +305,53 @@ describe('propose_import', () => {
     })
 })
 
+describe('a paused import', () => {
+    const PAUSED = { error: { code: 'CODE_IMPORT_PAUSED', message: 'Code import is paused.' } }
+
+    it('a send answered with CODE_IMPORT_PAUSED says import is paused and keeps the lockfile', async () => {
+        await mkdir(path.join(root, '.skeletiq'), { recursive: true })
+        const lockPath = path.join(root, '.skeletiq', 'scan.lock.json')
+        const lock = JSON.stringify({ version: 1, commit: null, last_proposal_id: null, project_id: null, entries: {}, resolutions: {} })
+        await writeFile(lockPath, lock)
+        await harness!.close()
+        api = fakeApi(baseRoutes([{ match: 'POST /api/v1/import-proposals', status: 503, body: PAUSED }]))
+        harness = await startHarness(api.fetch)
+
+        const dry = await harness!.call('propose_import', { repo_root: root })
+        const sent = await harness!.call('propose_import', { repo_root: root, confirm_digest: String(dry.structuredContent?.['digest']) })
+
+        expect(sent.isError).toBe(true)
+        expect(text(sent)).toContain('Code import is paused on this server right now. Nothing was sent and nothing was saved.')
+        expect(text(sent)).not.toMatch(/try again now|retry now|sending again is safe/i)
+        expect(await readFile(lockPath, 'utf8')).toBe(lock)
+    })
+
+    it('a title lookup answered with CODE_IMPORT_PAUSED says nothing was looked up', async () => {
+        await harness!.close()
+        api = fakeApi(baseRoutes([{ match: 'GET /api/v1/projects/', status: 503, body: PAUSED }]))
+        harness = await startHarness(api.fetch)
+
+        const result = await harness!.call('propose_import', { repo_root: root, title: 'Shortener' })
+
+        expect(result.isError).toBe(true)
+        expect(text(result)).toContain('Nothing was looked up or sent.')
+    })
+
+    it('a 503 with no code keeps the generic message', async () => {
+        await harness!.close()
+        api = fakeApi(baseRoutes([{ match: 'POST /api/v1/import-proposals', status: 503, body: {} }]))
+        harness = await startHarness(api.fetch)
+
+        const dry = await harness!.call('propose_import', { repo_root: root })
+        const sent = await harness!.call('propose_import', { repo_root: root, confirm_digest: String(dry.structuredContent?.['digest']) })
+
+        expect(sent.isError).toBe(true)
+        expect(text(sent)).not.toContain('paused')
+        expect(text(sent)).toContain('SkeletIQ returned HTTP 503.')
+        expect(text(sent)).toContain('Nothing was recorded locally; sending again is safe.')
+    })
+})
+
 describe('oversized files', () => {
     it('a re-scan answer that withheld gone parts names the unread file and the next step', async () => {
         await writeFile(path.join(root, 'docker-compose.big.yml'), 'x'.repeat(1_200_000))

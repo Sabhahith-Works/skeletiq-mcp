@@ -188,6 +188,18 @@ describe('check_drift scan', () => {
         expect(text(result)).toMatch(/The local scan stopped early \(the 20,000-file limit\), so no part is reported missing/)
     })
 
+    it('a response that says paused explains that the scan\'s findings were left out', async () => {
+        override = (s) => ({ ...s, truncated: true })
+        await start([], { scan: { withheld: 'paused' } })
+        const result = await harness!.call('check_drift', { project_id: PROJECT_ID, repo_root: root, components: [], scan: true })
+
+        expect(text(result)).toContain(
+            'Code import is paused on this server, so what the local scan found was left out of this report. Your own report was recorded.',
+        )
+        expect(text(result)).not.toMatch(/Sent from the local scan/)
+        expect(text(result)).not.toMatch(/stopped early|reported as usual/)
+    })
+
     it('a repo with a 1.2 MB package-lock.json still reports a removed part as missing', async () => {
         await writeFile(path.join(root, 'package-lock.json'), 'x'.repeat(1_200_000))
         await start([{ id: 'c-gone', name: 'Gone', type: 'service', lifecycle: 'existing', scan_keys: [`${sheet.repo.key}#service:gone`] }])
