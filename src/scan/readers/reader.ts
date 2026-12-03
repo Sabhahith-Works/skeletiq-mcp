@@ -5,8 +5,9 @@
  * throws on bad input: a file it cannot use goes under `skipped` with a reason.
  */
 
+import type { ParsedYaml } from '../parsers.js'
 import type { WalkedFile } from '../walk.js'
-import type { ApiSpec, ScanConnection, ScanSignal, ScanUnit, SkippedPath } from '../types.js'
+import type { ApiSpec, LineRef, ScanConnection, ScanSignal, ScanUnit, SkippedPath } from '../types.js'
 
 export interface ReaderSkipped extends SkippedPath {
     /** The line the parse failed on, for an `unparseable` file. */
@@ -64,6 +65,26 @@ export function imageName(image: unknown): string | null {
 /** The text with every regular-expression metacharacter escaped. */
 export function escapeRegExp(text: string): string {
     return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+const KEY_SCAN_LINES = 5
+
+/** The span of the block at `keyPath`, widened upward to the line holding its key (the last entry of `keyPath`). */
+export function keyedLines(rel: string, doc: ParsedYaml, keyPath: string[], textLines: string[]): LineRef | null {
+    const span = doc.linesOf(keyPath)
+    if (!span) return null
+    const name = keyPath[keyPath.length - 1] ?? ''
+    let start = span.start_line
+    const keyLine = new RegExp(`^\\s*["']?${escapeRegExp(name)}["']?\\s*:`)
+    if (!keyLine.test(textLines[start - 1] ?? '')) {
+        for (let line = start - 1; line >= 1 && line >= start - KEY_SCAN_LINES; line--) {
+            if (keyLine.test(textLines[line - 1] ?? '')) {
+                start = line
+                break
+            }
+        }
+    }
+    return { path: rel, start_line: start, end_line: Math.max(start, span.end_line) }
 }
 
 /** A case-insensitive pattern that matches `text` as a whole token: not preceded or followed by a word character or `$`. */

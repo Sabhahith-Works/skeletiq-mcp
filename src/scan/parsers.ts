@@ -9,7 +9,7 @@
 import ignoreModule from 'ignore'
 import { parse as tomlParse, TomlError } from 'smol-toml'
 import { LineCounter, parseAllDocuments, isNode, isCollection } from 'yaml'
-import type { Node } from 'yaml'
+import type { Node, ScalarTag, CollectionTag } from 'yaml'
 
 // `ignore` ships CommonJS typings; under NodeNext the default import is the module namespace.
 const ignoreFactory = ignoreModule as unknown as typeof ignoreModule.default
@@ -30,10 +30,51 @@ export interface ParsedYaml {
     linesOf(path: (string | number)[]): { start_line: number; end_line: number } | null
 }
 
-export function parseYamlDocuments(text: string): ParsedYaml[] {
+export interface YamlOptions {
+    /** Turn each CloudFormation short-form tag (`!Ref X`) into its long form (`{ Ref: 'X' }`). */
+    cloudFormationTags?: boolean
+}
+
+const CLOUDFORMATION_FUNCTIONS = [
+    'Sub',
+    'Join',
+    'ImportValue',
+    'FindInMap',
+    'If',
+    'Select',
+    'Split',
+    'Equals',
+    'Not',
+    'And',
+    'Or',
+    'Base64',
+    'Cidr',
+    'GetAZs',
+]
+
+function cloudFormationTags(): (ScalarTag | CollectionTag)[] {
+    const tags: (ScalarTag | CollectionTag)[] = []
+    const add = (name: string, wrap: (value: unknown) => unknown) => {
+        const tag = `!${name}`
+        tags.push({ tag, resolve: (str: string) => wrap(str) } as ScalarTag)
+        tags.push({ tag, collection: 'seq', resolve: (seq: { toJSON(): unknown }) => wrap(seq.toJSON()) } as CollectionTag)
+        tags.push({ tag, collection: 'map', resolve: (map: { toJSON(): unknown }) => wrap(map.toJSON()) } as CollectionTag)
+    }
+    add('Ref', (value) => ({ Ref: value }))
+    add('GetAtt', (value) => {
+        if (typeof value !== 'string') return { 'Fn::GetAtt': value }
+        const dot = value.indexOf('.')
+        return { 'Fn::GetAtt': dot === -1 ? [value] : [value.slice(0, dot), value.slice(dot + 1)] }
+    })
+    add('Condition', (value) => ({ Condition: value }))
+    for (const name of CLOUDFORMATION_FUNCTIONS) add(name, (value) => ({ [`Fn::${name}`]: value }))
+    return tags
+}
+
+export function parseYamlDocuments(text: string, options?: YamlOptions): ParsedYaml[] {
     if (text.trim() === '') return []
     const lineCounter = new LineCounter()
-    const docs = parseAllDocuments(text, { lineCounter })
+    const docs = parseAllDocuments(text, options?.cloudFormationTags ? { lineCounter, customTags: cloudFormationTags() } : { lineCounter })
     const list = Array.isArray(docs) ? docs : [docs]
     for (const doc of list) {
         const err = doc.errors[0]

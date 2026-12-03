@@ -9,15 +9,14 @@ import path from 'node:path'
 
 import { ParseError, parseYamlDocuments } from '../parsers.js'
 import type { ParsedYaml } from '../parsers.js'
-import type { LineRef, ScanConnection, ScanSignal, ScanUnit } from '../types.js'
+import type { ScanConnection, ScanSignal, ScanUnit } from '../types.js'
 import { classifyImage, commandText, isHelper } from '../rules/technologies.js'
 import { isEnvTemplate } from '../walk.js'
-import { emptyResult, errorCode, escapeRegExp, imageName, isRecord, usesTemplate } from './reader.js'
+import { emptyResult, errorCode, imageName, isRecord, keyedLines, usesTemplate } from './reader.js'
 import type { Reader, ReaderResult } from './reader.js'
 
 const COMPOSE_FILE = /^(docker-)?compose.*\.ya?ml$/i
 const SOURCE = 'compose'
-const KEY_SCAN_LINES = 5
 
 function isComposeFile(rel: string): boolean {
     return COMPOSE_FILE.test(path.posix.basename(rel))
@@ -51,23 +50,6 @@ export function composeServices(value: unknown): ComposeServices | null {
         services[name] = body
     }
     return Object.keys(services).length === 0 ? null : { services, prefix: [] }
-}
-
-/** The span of a service block, widened upward to the line holding its key. */
-function serviceLines(rel: string, doc: ParsedYaml, prefix: string[], name: string, textLines: string[]): LineRef | null {
-    const span = doc.linesOf([...prefix, name])
-    if (!span) return null
-    let start = span.start_line
-    const keyLine = new RegExp(`^\\s*["']?${escapeRegExp(name)}["']?\\s*:`)
-    if (!keyLine.test(textLines[start - 1] ?? '')) {
-        for (let line = start - 1; line >= 1 && line >= start - KEY_SCAN_LINES; line--) {
-            if (keyLine.test(textLines[line - 1] ?? '')) {
-                start = line
-                break
-            }
-        }
-    }
-    return { path: rel, start_line: start, end_line: Math.max(start, span.end_line) }
 }
 
 function stringsOf(value: unknown): string[] {
@@ -215,7 +197,7 @@ export const readCompose: Reader = async (files, read) => {
                 for (const name of Object.keys(services)) {
                     const service = services[name]
                     if (!defined.has(name)) continue
-                    const evidence = serviceLines(file.path, doc, prefix, name, file.textLines)
+                    const evidence = keyedLines(file.path, doc, [...prefix, name], file.textLines)
                     if (!evidence) continue
                     const body = isRecord(service) ? service : {}
                     const unitKey = `compose:${name}`

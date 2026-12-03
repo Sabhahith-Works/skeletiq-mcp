@@ -17,6 +17,7 @@ import { composeServices, readCompose } from './readers/compose.js'
 import { readDockerfiles } from './readers/dockerfile.js'
 import { readEnvNames } from './readers/env.js'
 import { readKubernetes } from './readers/kubernetes.js'
+import { isServerlessFile, readServerless } from './readers/serverless.js'
 import { isPlatformFile, readPlatformFiles } from './readers/platform.js'
 import { readTerraform } from './readers/terraform.js'
 import { readManifests } from './readers/manifests.js'
@@ -80,6 +81,7 @@ const isYaml = (rel: string) => /\.ya?ml$/i.test(rel)
 export const READERS: NamedReader[] = [
     { name: 'compose', run: readCompose, owns: (rel) => /^(docker-)?compose.*\.ya?ml$/i.test(base(rel)) },
     { name: 'dockerfile', run: readDockerfiles, owns: (rel) => base(rel).startsWith('Dockerfile') },
+    { name: 'serverless', run: readServerless, owns: isServerlessFile },
     { name: 'kubernetes', run: readKubernetes, owns: isYaml, catchAll: true },
     {
         name: 'manifests',
