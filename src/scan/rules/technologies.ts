@@ -11,7 +11,7 @@ import path from 'node:path'
 
 import type { UnitKind } from '../types.js'
 
-export type Ecosystem = 'npm' | 'pypi' | 'go' | 'maven'
+export type Ecosystem = 'npm' | 'pypi' | 'go' | 'maven' | 'cargo' | 'rubygems' | 'composer' | 'nuget'
 
 export interface Classification {
     kind: UnitKind
@@ -94,6 +94,10 @@ interface DependencyRule extends Classification {
     pypi?: string[]
     go?: string[]
     maven?: string[]
+    cargo?: string[]
+    rubygems?: string[]
+    composer?: string[]
+    nuget?: string[]
 }
 
 /** Client libraries: a dependency on one is a signal that the unit talks to this technology. */
@@ -149,6 +153,50 @@ export const DEPENDENCY_RULES: DependencyRule[] = [
         go: ['github.com/elastic/go-elasticsearch/v8'],
     },
     { kind: 'storage', technology: 'MinIO', npm: ['minio'], pypi: ['minio'], go: ['github.com/minio/minio-go/v7'] },
+    // Rust, Ruby, PHP and .NET client libraries. PHP extensions are listed under `require` as `ext-*`.
+    {
+        kind: 'database',
+        technology: 'PostgreSQL',
+        cargo: ['postgres', 'tokio-postgres', 'deadpool-postgres'],
+        rubygems: ['pg'],
+        composer: ['ext-pgsql', 'ext-pdo_pgsql'],
+        nuget: ['Npgsql', 'Npgsql.EntityFrameworkCore.PostgreSQL'],
+    },
+    {
+        kind: 'database',
+        technology: 'MySQL',
+        cargo: ['mysql', 'mysql_async'],
+        rubygems: ['mysql2'],
+        composer: ['ext-mysqli', 'ext-pdo_mysql'],
+        nuget: ['MySql.Data', 'MySqlConnector', 'Pomelo.EntityFrameworkCore.MySql'],
+    },
+    { kind: 'database', technology: 'MongoDB', cargo: ['mongodb'], rubygems: ['mongo', 'mongoid'], composer: ['mongodb/mongodb', 'ext-mongodb'], nuget: ['MongoDB.Driver'] },
+    {
+        kind: 'cache',
+        technology: 'Redis',
+        cargo: ['redis'],
+        rubygems: ['redis', 'redis-client'],
+        composer: ['predis/predis', 'ext-redis'],
+        nuget: ['StackExchange.Redis', 'Microsoft.Extensions.Caching.StackExchangeRedis'],
+    },
+    { kind: 'queue', technology: 'Kafka', cargo: ['rdkafka'], rubygems: ['rdkafka', 'ruby-kafka', 'karafka'], composer: ['ext-rdkafka', 'longlang/phpkafka'], nuget: ['Confluent.Kafka'] },
+    { kind: 'queue', technology: 'RabbitMQ', cargo: ['lapin'], rubygems: ['bunny'], composer: ['php-amqplib/php-amqplib', 'ext-amqp'], nuget: ['RabbitMQ.Client'] },
+    {
+        kind: 'database',
+        technology: 'Elasticsearch',
+        cargo: ['elasticsearch'],
+        rubygems: ['elasticsearch', 'elasticsearch-model'],
+        composer: ['elasticsearch/elasticsearch', 'elastic/elasticsearch'],
+        nuget: ['NEST', 'Elastic.Clients.Elasticsearch', 'Elasticsearch.Net'],
+    },
+    {
+        kind: 'storage',
+        technology: 'Amazon S3',
+        cargo: ['aws-sdk-s3', 'rust-s3'],
+        rubygems: ['aws-sdk-s3'],
+        composer: ['league/flysystem-aws-s3-v3'],
+        nuget: ['AWSSDK.S3'],
+    },
 ]
 
 /** Server frameworks: a unit is a deployable service when it depends on one. */
@@ -171,6 +219,8 @@ export const FRAMEWORK_DEPENDENCIES: Record<Ecosystem, Record<string, string>> =
         starlette: 'Starlette',
         aiohttp: 'aiohttp',
         celery: 'Celery',
+        sanic: 'Sanic',
+        tornado: 'Tornado',
     },
     go: {
         'github.com/gin-gonic/gin': 'Gin',
@@ -192,6 +242,29 @@ export const FRAMEWORK_DEPENDENCIES: Record<Ecosystem, Record<string, string>> =
         'spring-boot-starter-oauth2-authorization-server': 'Spring Authorization Server',
         'quarkus-resteasy': 'Quarkus',
         'micronaut-http-server-netty': 'Micronaut',
+    },
+    cargo: {
+        axum: 'Axum',
+        'actix-web': 'Actix Web',
+        rocket: 'Rocket',
+        warp: 'Warp',
+        tonic: 'tonic',
+    },
+    rubygems: {
+        rails: 'Rails',
+        sinatra: 'Sinatra',
+        hanami: 'Hanami',
+        sidekiq: 'Sidekiq',
+    },
+    composer: {
+        'laravel/framework': 'Laravel',
+        'symfony/framework-bundle': 'Symfony',
+        'slim/slim': 'Slim',
+    },
+    nuget: {
+        'Microsoft.AspNetCore.App': 'ASP.NET Core',
+        'Microsoft.NET.Sdk.Web': 'ASP.NET Core',
+        MassTransit: 'MassTransit',
     },
 }
 
@@ -225,13 +298,17 @@ for (const rule of IMAGE_RULES) {
     }
 }
 
-export const ECOSYSTEMS: readonly Ecosystem[] = ['npm', 'pypi', 'go', 'maven']
+export const ECOSYSTEMS: readonly Ecosystem[] = ['npm', 'pypi', 'go', 'maven', 'cargo', 'rubygems', 'composer', 'nuget']
 
 const DEPENDENCY_INDEX: Record<Ecosystem, Map<string, Classification>> = {
     npm: new Map(),
     pypi: new Map(),
     go: new Map(),
     maven: new Map(),
+    cargo: new Map(),
+    rubygems: new Map(),
+    composer: new Map(),
+    nuget: new Map(),
 }
 for (const rule of DEPENDENCY_RULES) {
     for (const ecosystem of ECOSYSTEMS) {
@@ -249,6 +326,10 @@ const FRAMEWORK_INDEX: Record<Ecosystem, Map<string, string>> = {
     pypi: new Map(),
     go: new Map(),
     maven: new Map(),
+    cargo: new Map(),
+    rubygems: new Map(),
+    composer: new Map(),
+    nuget: new Map(),
 }
 for (const ecosystem of ECOSYSTEMS) {
     for (const [name, technology] of Object.entries(FRAMEWORK_DEPENDENCIES[ecosystem])) {

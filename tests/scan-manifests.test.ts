@@ -7,7 +7,7 @@ import { readDockerfiles } from '../src/scan/readers/dockerfile.js'
 import { readEnvNames } from '../src/scan/readers/env.js'
 import { readManifests } from '../src/scan/readers/manifests.js'
 import { THIRD_PARTY_SERVICES, matchDependency } from '../src/scan/rules/third-party.js'
-import { classifyDependency, classifyImage } from '../src/scan/rules/technologies.js'
+import { classifyDependency, classifyImage, frameworkFor } from '../src/scan/rules/technologies.js'
 import { readRepoFile, walkRepo } from '../src/scan/walk.js'
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'scan-manifests')
@@ -302,5 +302,183 @@ describe('manifest connections to third-party providers', () => {
         expect(matchDependency('npm', '@aws-sdk/client-sqs')?.name).toBe('AWS SQS')
         expect(matchDependency('npm', '@aws-sdk/client-sns')?.name).toBe('AWS SNS')
         expect(matchDependency('npm', '@aws-sdk/client-ses')?.name).toBe('AWS SES')
+    })
+})
+
+describe('Rust, Ruby, PHP and .NET manifests', () => {
+    const lineOf = (file: string, needle: string, from = 0) => {
+        const found = file.split('\n').findIndex((line, index) => index >= from && line.includes(needle))
+        return found + 1
+    }
+    const text = async (sub: string, name: string) => (await import('node:fs/promises')).readFile(path.join(FIXTURES, sub, name), 'utf8')
+    const cites = (unit: { evidence: { start_line: number }[] } | undefined, line: number) => unit?.evidence.some((ref) => ref.start_line === line)
+
+    it('a Cargo.toml is a unit named by its package, with a framework, data stores and a provider', async () => {
+        const result = await scan('rust', readManifests)
+        const source = await text('rust', 'Cargo.toml')
+        const unit = result.units.find((u) => u.key === 'manifest:.')
+        expect(unit).toMatchObject({ name: 'ledger-api', kind: 'service', technology: 'Axum', state: 'declared' })
+        expect(cites(unit, lineOf(source, 'name = "ledger-api"'))).toBe(true)
+        expect(cites(unit, lineOf(source, 'axum ='))).toBe(true)
+        expect(result.signals.map((s) => [s.hint, s.evidence[0]?.start_line]).sort()).toEqual(
+            [['PostgreSQL', lineOf(source, 'tokio-postgres')], ['Redis', lineOf(source, 'redis =')]].sort(),
+        )
+        expect(result.connections).toHaveLength(1)
+        expect(result.connections[0]).toMatchObject({ source: 'manifest:.', target: 'third-party:Stripe', evidence: [{ start_line: lineOf(source, 'async-stripe') }] })
+    })
+
+    it('a Gemfile is a unit named for its folder, and a gem with a version or a group is one dependency', async () => {
+        const result = await scan('rails', readManifests)
+        const source = await text('rails', 'Gemfile')
+        const unit = result.units.find((u) => u.key === 'manifest:.')
+        expect(unit).toMatchObject({ name: 'root', kind: 'service', technology: 'Rails', state: 'declared' })
+        expect(cites(unit, lineOf(source, 'gem "rails"'))).toBe(true)
+        expect(result.signals.map((s) => [s.hint, s.evidence[0]?.start_line])).toEqual([['PostgreSQL', lineOf(source, "gem 'pg'")]])
+        expect(result.connections).toHaveLength(1)
+        expect(result.connections[0]).toMatchObject({ target: 'third-party:Stripe', evidence: [{ start_line: lineOf(source, 'gem "stripe"') }] })
+    })
+
+    it('a composer.json is a unit named by its package, and require-dev is not read', async () => {
+        const result = await scan('laravel', readManifests)
+        const source = await text('laravel', 'composer.json')
+        const unit = result.units.find((u) => u.key === 'manifest:.')
+        expect(unit).toMatchObject({ name: 'acme/shop', kind: 'service', technology: 'Laravel', state: 'declared' })
+        expect(cites(unit, lineOf(source, '"name"'))).toBe(true)
+        expect(result.signals.map((s) => [s.hint, s.evidence[0]?.start_line])).toEqual([['Redis', lineOf(source, 'predis')]])
+        expect(result.connections).toHaveLength(1)
+        expect(result.connections[0]).toMatchObject({ target: 'third-party:Stripe', evidence: [{ start_line: lineOf(source, 'stripe/stripe-php') }] })
+    })
+
+    it('a .csproj is a unit named after its file, with its Sdk as the framework', async () => {
+        const result = await scan('dotnet', readManifests)
+        const source = await text('dotnet', 'Api.csproj')
+        const unit = result.units.find((u) => u.key === 'manifest:.')
+        expect(unit).toMatchObject({ name: 'Api', kind: 'service', technology: 'ASP.NET Core', state: 'declared' })
+        expect(cites(unit, lineOf(source, '<Project Sdk'))).toBe(true)
+        expect(result.signals.map((s) => [s.hint, s.evidence[0]?.start_line])).toEqual([['PostgreSQL', lineOf(source, 'Npgsql')]])
+        expect(result.connections).toHaveLength(1)
+        expect(result.connections[0]).toMatchObject({ target: 'third-party:Stripe', evidence: [{ start_line: lineOf(source, 'Stripe.net') }] })
+    })
+
+    const run = (contents: Record<string, string>) =>
+        readManifests(
+            Object.keys(contents).map((p) => ({ path: p, size: 1 })),
+            async (rel) => contents[rel] ?? null,
+        )
+
+    it('a Cargo workspace lists its members as units', async () => {
+        const result = await run({
+            'Cargo.toml': '[workspace]\nmembers = ["crates/api", "crates/worker"]\n',
+            'crates/api/Cargo.toml': '[package]\nname = "api"\n\n[dependencies]\naxum = "0.7"\n',
+            'crates/worker/Cargo.toml': '[package]\nname = "worker"\n\n[dependencies]\nactix-web = "4"\n',
+        })
+        expect(result.skipped).toEqual([])
+        expect(result.units.map((u) => [u.key, u.name, u.technology]).sort()).toEqual([
+            ['manifest:crates/api', 'api', 'Axum'],
+            ['manifest:crates/worker', 'worker', 'Actix Web'],
+        ])
+    })
+
+    it('a Cargo root package with a [workspace] table is a unit when it names a framework', async () => {
+        const result = await run({
+            'Cargo.toml': '[workspace]\nmembers = ["crates/api"]\n\n[package]\nname = "root"\n\n[dependencies]\naxum = "0.7"\n',
+            'crates/api/Cargo.toml': '[package]\nname = "api"\n\n[dependencies]\ntonic = "0.12"\n',
+        })
+        expect(result.units.map((u) => [u.key, u.name]).sort()).toEqual([
+            ['manifest:.', 'root'],
+            ['manifest:crates/api', 'api'],
+        ])
+    })
+
+    it('a Cargo package name is cited under [package], not at an earlier [[bin]] name', async () => {
+        const text = '[[bin]]\nname = "cli"\npath = "src/main.rs"\n\n[package]\nname = "real"\n\n[dependencies]\naxum = "1"\n'
+        const result = await run({ 'Cargo.toml': text })
+        const unit = result.units.find((u) => u.key === 'manifest:.')
+        expect(unit?.name).toBe('real')
+        expect(unit?.evidence.some((e) => e.start_line === 6 && e.match === undefined)).toBe(true)
+    })
+
+    it('a Cargo dependency is cited in the dependency tables, not at a [features] entry', async () => {
+        const text = '[package]\nname = "x"\n\n[features]\nredis = ["dep:redis"]\n\n[dependencies]\naxum = "1"\n\n[dependencies.redis]\nversion = "0.25"\n'
+        const result = await run({ 'Cargo.toml': text })
+        expect(result.signals.map((s) => [s.hint, s.evidence[0]?.start_line])).toEqual([['Redis', 10]])
+        const between = '[package]\nname = "x"\n\n[dependencies]\naxum = "1"\n\n[features]\nredis = ["dep:redis"]\n\n[dependencies.redis]\nversion = "1"\n'
+        const second = await run({ 'Cargo.toml': between })
+        expect(second.signals.map((s) => s.evidence[0]?.start_line)).toEqual([10])
+    })
+
+    it('a renamed Cargo dependency is read by its package name', async () => {
+        const text = '[package]\nname = "x"\n\n[dependencies]\nweb = { package = "axum", version = "1" }\npg = { package = "tokio-postgres", version = "0.7" }\npay = { package = "async-stripe" }\n\n[dependencies.cache]\nversion = "0.25"\npackage = "redis"\n'
+        const result = await run({ 'Cargo.toml': text })
+        const unit = result.units.find((u) => u.key === 'manifest:.')
+        expect(unit).toMatchObject({ technology: 'Axum' })
+        expect(result.signals.map((s) => [s.hint, s.evidence[0]?.start_line]).sort()).toEqual([
+            ['PostgreSQL', 6],
+            ['Redis', 11],
+        ])
+        expect(result.connections.map((c) => [c.target, c.evidence[0]?.start_line])).toEqual([['third-party:Stripe', 7]])
+    })
+
+    it('a provider dependency is a connection and not also a signal', async () => {
+        const result = await run({ 'Cargo.toml': '[package]\nname = "x"\n\n[dependencies]\naxum = "1"\naws-sdk-s3 = "1"\n' })
+        expect(result.connections.map((c) => c.target)).toEqual(['third-party:AWS S3'])
+        expect(result.signals).toEqual([])
+    })
+
+    it('a .csproj with a Web Sdk and no packages is one unit with no signals', async () => {
+        const result = await run({ 'x/Api.csproj': '<Project Sdk="Microsoft.NET.Sdk.Web"></Project>' })
+        expect(result.units).toHaveLength(1)
+        expect(result.units[0]).toMatchObject({ key: 'manifest:x', name: 'Api' })
+        expect(result.signals).toEqual([])
+        expect(result.connections).toEqual([])
+    })
+
+    it('a .csproj with no Project element and a malformed composer.json are unparseable', async () => {
+        const result = await run({ 'a/B.csproj': '<Other/>', 'c/composer.json': '{ "require": ' })
+        expect(result.skipped.map((s) => [s.path, s.reason]).sort()).toEqual([
+            ['a/B.csproj', 'unparseable'],
+            ['c/composer.json', 'unparseable'],
+        ])
+        expect(result.units).toEqual([])
+    })
+
+    it('the four new ecosystems match their provider packages', () => {
+        const rows: [Parameters<typeof matchDependency>[0], string, string][] = [
+            ['cargo', 'octocrab', 'GitHub'],
+            ['cargo', 'resend-rs', 'Resend'],
+            ['rubygems', 'razorpay', 'Razorpay'],
+            ['rubygems', 'newrelic_rpm', 'New Relic'],
+            ['composer', 'sentry/sentry', 'Sentry'],
+            ['composer', 'kreait/firebase-php', 'Firebase'],
+            ['composer', 'league/flysystem-aws-s3-v3', 'AWS S3'],
+            ['nuget', 'Sentry', 'Sentry'],
+            ['nuget', 'AWSSDK.SimpleEmailV2', 'AWS SES'],
+            ['nuget', 'Azure.Storage.Blobs', 'Azure Blob Storage'],
+            ['rubygems', 'openai', 'OpenAI'],
+            ['nuget', 'Supabase', 'Supabase'],
+            ['composer', 'league/oauth2-google', 'Google sign-in'],
+        ]
+        for (const [eco, name, provider] of rows) expect(matchDependency(eco, name)?.name).toBe(provider)
+        expect(classifyDependency('composer', 'aws/aws-sdk-php')).toBeNull()
+        expect(matchDependency('composer', 'google/apiclient')).toBeNull()
+    })
+
+    it('a malformed Cargo.toml is unparseable and stops nothing else', async () => {
+        const result = await run({
+            'Cargo.toml': '[package\nname = "x"\n',
+            'package.json': JSON.stringify({ name: 'web', dependencies: { express: '^4' } }),
+        })
+        expect(result.skipped).toEqual([{ path: 'Cargo.toml', reason: 'unparseable', line: 1 }])
+        expect(result.units.map((u) => u.key)).toEqual(['manifest:.'])
+    })
+
+    it('an empty Gemfile or a Cargo.toml with no dependencies gives no unit', async () => {
+        const result = await run({ 'Gemfile': '', 'svc/Cargo.toml': '[package]\nname = "lib"\n' })
+        expect(result.units).toEqual([])
+    })
+
+    it('sanic and tornado name a PyPI framework', () => {
+        expect(frameworkFor('pypi', 'Sanic')).toBe('Sanic')
+        expect(frameworkFor('pypi', 'tornado')).toBe('Tornado')
     })
 })

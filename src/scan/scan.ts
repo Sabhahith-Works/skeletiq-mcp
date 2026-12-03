@@ -84,7 +84,7 @@ export const READERS: NamedReader[] = [
         name: 'manifests',
         run: readManifests,
         owns: (rel) =>
-            /^(package\.json|pyproject\.toml|go\.mod|pom\.xml|build\.gradle(\.kts)?|requirements.*\.txt)$/i.test(base(rel)),
+            /^(package\.json|pyproject\.toml|go\.mod|pom\.xml|build\.gradle(\.kts)?|requirements.*\.txt|Cargo\.toml|Gemfile|composer\.json|.+\.csproj)$/i.test(base(rel)),
     },
     { name: 'env', run: readEnvNames, owns: isEnvTemplate },
     { name: 'spring', run: readSpringConfig, owns: isSpringConfig },

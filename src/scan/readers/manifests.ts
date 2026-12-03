@@ -7,11 +7,16 @@
  * A dependency that names a third-party service from `THIRD_PARTY_SERVICES` yields an `observed`
  * unit keyed `third-party:<service>`, whether or not its directory is a unit. When its directory is
  * a unit, the dependency also yields one `https` connection from that unit to the service, cited at
- * the manifest line; a go.mod requirement marked `// indirect` yields no connection.
+ * the manifest line; a go.mod requirement marked `// indirect` yields no connection. A dependency that
+ * names a provider is not also a signal, since its connection already states it (an indirect one stays a signal).
  * A Gradle module states no name of its own: it is named after its directory, and the line of a
  * `settings.gradle(.kts)` in it or above it that holds that name is cited. A Gradle build whose own
  * settings file includes other projects is a multi-project root and, like a Maven parent with
  * `<packaging>pom</packaging>`, never a unit.
+ * `Cargo.toml`, `Gemfile`, `composer.json` and `*.csproj` are read the same way: a Cargo manifest with a
+ * `[workspace]` table is a unit only when its own `[dependencies]` name a server framework, and its
+ * members are read from their own Cargo.toml; a `.csproj` is named after its file, and its
+ * project `Sdk` and `PackageReference`/`FrameworkReference` names are its dependencies.
  * Lockfiles are not read.
  */
 
@@ -54,7 +59,7 @@ interface Manifest {
 
 type Parsed = Manifest | { unparseable: number }
 
-function manifestKind(rel: string): 'npm' | 'pyproject' | 'requirements' | 'go' | 'pom' | 'gradle' | null {
+function manifestKind(rel: string): 'npm' | 'pyproject' | 'requirements' | 'go' | 'pom' | 'gradle' | 'cargo' | 'gemfile' | 'composer' | 'csproj' | null {
     const base = path.posix.basename(rel)
     if (base === 'package.json') return 'npm'
     if (base === 'pyproject.toml') return 'pyproject'
@@ -62,6 +67,10 @@ function manifestKind(rel: string): 'npm' | 'pyproject' | 'requirements' | 'go' 
     if (base === 'go.mod') return 'go'
     if (base === 'pom.xml') return 'pom'
     if (base === 'build.gradle' || base === 'build.gradle.kts') return 'gradle'
+    if (base === 'Cargo.toml') return 'cargo'
+    if (base === 'Gemfile') return 'gemfile'
+    if (base === 'composer.json') return 'composer'
+    if (/^.+\.csproj$/i.test(base)) return 'csproj'
     return null
 }
 
@@ -268,6 +277,116 @@ function parseGradle(rel: string, lines: string[]): Parsed {
     }
 }
 
+function parseCargo(rel: string, text: string, lines: string[]): Parsed {
+    let value: unknown
+    try {
+        value = parseToml(text)
+    } catch (error) {
+        if (error instanceof ParseError) return { unparseable: error.line }
+        throw error
+    }
+    if (!isRecord(value)) return { unparseable: 1 }
+    const pkg = isRecord(value.package) ? value.package : {}
+    const name = typeof pkg.name === 'string' && pkg.name !== '' ? pkg.name : null
+    const packageHeader = lineWhere(lines, /^\s*\[package\]\s*(#.*)?$/)
+    // The lines after `from` (0-based) up to, not including, the next table header.
+    const tableEnd = (from: number): number => {
+        for (let i = from; i < lines.length; i++) if (/^\s*\[/.test(lines[i] ?? '')) return i
+        return lines.length
+    }
+    const dependenciesHeader = lineWhere(lines, /^\s*\[dependencies\]\s*(#.*)?$/)
+    const dependencies: Dependency[] = []
+    if (isRecord(value.dependencies)) {
+        for (const [alias, spec] of Object.entries(value.dependencies)) {
+            const folded = escapeRegExp(alias)
+            const renamed = isRecord(spec) && typeof spec.package === 'string' && spec.package !== '' ? spec.package : null
+            let line: number | null = null
+            if (dependenciesHeader !== null) {
+                const end = tableEnd(dependenciesHeader)
+                const found = lineWhere(lines.slice(0, end), new RegExp(`^\\s*${folded}\\s*[=.]`), dependenciesHeader)
+                if (found !== null) line = found
+            }
+            if (line === null) {
+                const tableHeader = lineWhere(lines, new RegExp(`^\\s*\\[dependencies\\.${folded}\\]`))
+                if (tableHeader !== null) {
+                    line = tableHeader
+                    if (renamed !== null) {
+                        const end = tableEnd(tableHeader)
+                        line = lineWhere(lines.slice(0, end), /^\s*package\s*=/, tableHeader) ?? tableHeader
+                    }
+                }
+            }
+            dependencies.push({ name: renamed ?? alias, line: line ?? 1 })
+        }
+    }
+    return {
+        ecosystem: 'cargo',
+        rel,
+        name,
+        nameLine: name === null ? null : lineWhere(lines, new RegExp(`^\\s*name\\s*=\\s*["']${escapeRegExp(name)}["']`), packageHeader ?? 0),
+        dependencies,
+        startLine: null,
+        workspaceRoot: isRecord(value.workspace),
+    }
+}
+
+function parseGemfile(rel: string, lines: string[]): Parsed {
+    const dependencies: Dependency[] = []
+    const seen = new Set<string>()
+    lines.forEach((raw, index) => {
+        const match = /^\s*gem\s*\(?\s*["']([^"']+)["']/.exec(raw)
+        if (!match?.[1] || seen.has(match[1])) return
+        seen.add(match[1])
+        dependencies.push({ name: match[1], line: index + 1 })
+    })
+    return { ecosystem: 'rubygems', rel, name: null, nameLine: null, dependencies, startLine: null, workspaceRoot: false }
+}
+
+function parseComposer(rel: string, text: string, lines: string[]): Parsed {
+    let value: unknown
+    try {
+        value = JSON.parse(text)
+    } catch (error) {
+        return { unparseable: jsonErrorLine(error, text) }
+    }
+    if (!isRecord(value)) return { unparseable: 1 }
+    const dependencies: Dependency[] = []
+    if (isRecord(value.require)) {
+        for (const name of Object.keys(value.require)) {
+            if (name === 'php') continue
+            dependencies.push({ name, line: lineWhere(lines, new RegExp(`^\\s*"${escapeRegExp(name)}"\\s*:`)) ?? 1 })
+        }
+    }
+    const name = typeof value.name === 'string' && value.name !== '' ? value.name : null
+    return {
+        ecosystem: 'composer',
+        rel,
+        name,
+        nameLine: name === null ? null : lineWhere(lines, /^\s*"name"\s*:/),
+        dependencies,
+        startLine: null,
+        workspaceRoot: false,
+    }
+}
+
+function parseCsproj(rel: string, text: string): Parsed {
+    const cleaned = blank(text, /<!--[\s\S]*?-->/g)
+    const project = /<Project\b[^>]*>/.exec(cleaned)
+    if (!project) return { unparseable: 1 }
+    const lineAt = (offset: number) => cleaned.slice(0, offset).split('\n').length
+    const dependencies: Dependency[] = []
+    const sdk = /\bSdk\s*=\s*"([^"]+)"/.exec(project[0])
+    if (sdk?.[1]) {
+        const sdkName = sdk[1].split('/')[0] ?? sdk[1]
+        dependencies.push({ name: sdkName, line: lineAt(project.index + sdk.index) })
+    }
+    for (const match of cleaned.matchAll(/<(?:PackageReference|FrameworkReference)\b[^>]*?\bInclude\s*=\s*"([^"]+)"/g)) {
+        if (match[1]) dependencies.push({ name: match[1], line: lineAt((match.index ?? 0) + match[0].indexOf(match[1])) })
+    }
+    const name = path.posix.basename(rel).replace(/\.csproj$/i, '')
+    return { ecosystem: 'nuget', rel, name, nameLine: null, dependencies, startLine: null, workspaceRoot: false }
+}
+
 interface DirState {
     name: string | null
     technology: string | null
@@ -333,6 +452,10 @@ export const readManifests: Reader = async (files, read) => {
             else if (kind === 'requirements') parsed = parseRequirements(file.path, lines)
             else if (kind === 'go') parsed = parseGo(file.path, lines)
             else if (kind === 'pom') parsed = parsePom(file.path, text)
+            else if (kind === 'cargo') parsed = parseCargo(file.path, text, lines)
+            else if (kind === 'gemfile') parsed = parseGemfile(file.path, lines)
+            else if (kind === 'composer') parsed = parseComposer(file.path, text, lines)
+            else if (kind === 'csproj') parsed = parseCsproj(file.path, text)
             else parsed = parseGradle(file.path, lines)
             if ('unparseable' in parsed) {
                 result.skipped.push({ path: file.path, reason: 'unparseable', line: parsed.unparseable })
@@ -409,6 +532,8 @@ export const readManifests: Reader = async (files, read) => {
         const seen = new Set<string>()
         for (const manifest of state.manifests) {
             for (const dep of manifest.dependencies) {
+                // A dependency that names a provider already has its connection, so it is not also a signal.
+                if (!dep.indirect && matchDependency(manifest.ecosystem, dep.name)) continue
                 const client = classifyDependency(manifest.ecosystem, dep.name)
                 if (!client) continue
                 const signalKey = `signal:${key}:dependency:${dep.name}`

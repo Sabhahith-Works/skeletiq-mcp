@@ -1,0 +1,13 @@
+[package]
+name = "ledger-api"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = "0.7"
+tokio-postgres = "0.7"
+redis = { version = "0.25", features = ["tokio-comp"] }
+async-stripe = "0.39"
+
+[dev-dependencies]
+tokio-test = "0.4"
