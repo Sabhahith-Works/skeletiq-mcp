@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -16,6 +16,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     }
 })
 
+import { MAX_SCAN_FILE_BYTES } from '../src/scan/limits.js'
 import { citedPaths, hashLines, LOCKFILE_PATH, readLockfile, staleEntries, writeLockfile, type Lockfile } from '../src/scan/lockfile.js'
 
 let root: string
@@ -34,6 +35,36 @@ function lock(overrides: Partial<Lockfile> = {}): Lockfile {
 describe('lockfile', () => {
     it('returns null without a problem when the file is missing', async () => {
         expect(await readLockfile(root)).toEqual({ lock: null, problem: null })
+    })
+
+    it('a symlinked lockfile is not read and is named in the result', async () => {
+        const elsewhere = path.join(root, 'elsewhere')
+        await writeLockfile(elsewhere, lock({ last_proposal_id: 'linked-id' }))
+        await mkdir(path.join(root, '.skeletiq'))
+        await symlink(path.join(elsewhere, LOCKFILE_PATH), path.join(root, LOCKFILE_PATH))
+        expect(await readLockfile(root)).toEqual({
+            lock: null,
+            problem: 'The lockfile .skeletiq/scan.lock.json is a symbolic link, so it was not read.',
+        })
+    })
+
+    it('a symlinked .skeletiq folder is not read', async () => {
+        const elsewhere = path.join(root, 'elsewhere')
+        await writeLockfile(elsewhere, lock({ last_proposal_id: 'linked-id' }))
+        await symlink(path.join(elsewhere, '.skeletiq'), path.join(root, '.skeletiq'))
+        expect(await readLockfile(root)).toEqual({
+            lock: null,
+            problem: 'The lockfile folder .skeletiq is a symbolic link, so it was not read.',
+        })
+    })
+
+    it('a lockfile over the size limit is not read and the problem says why', async () => {
+        await mkdir(path.join(root, '.skeletiq'))
+        await writeFile(path.join(root, LOCKFILE_PATH), 'x'.repeat(MAX_SCAN_FILE_BYTES + 1))
+        expect(await readLockfile(root)).toEqual({
+            lock: null,
+            problem: `${LOCKFILE_PATH} could not be read (it must be a readable, regular file of at most 1,000,000 bytes); it will be replaced on the next send`,
+        })
     })
 
     it('writes the hidden folder and reads the file back', async () => {

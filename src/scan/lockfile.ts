@@ -6,12 +6,14 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto'
-import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import { readLines } from './anchor.js'
+import { MAX_SCAN_FILE_BYTES } from './limits.js'
 import { isRecord } from './readers/reader.js'
 import type { LineRef } from './types.js'
+import { readFileNoFollow } from './walk.js'
 
 export const LOCKFILE_PATH = '.skeletiq/scan.lock.json'
 export const LOCKFILE_VERSION = 1 as const
@@ -62,14 +64,22 @@ export function citedPaths(lock: Lockfile | null): Set<string> {
 }
 
 export async function readLockfile(root: string): Promise<{ lock: Lockfile | null; problem: string | null }> {
-    let text: string
+    const file = path.join(root, LOCKFILE_PATH)
     try {
-        text = await readFile(path.join(root, LOCKFILE_PATH), 'utf8')
+        if ((await lstat(path.dirname(file))).isSymbolicLink()) {
+            return { lock: null, problem: 'The lockfile folder .skeletiq is a symbolic link, so it was not read.' }
+        }
+        if ((await lstat(file)).isSymbolicLink()) {
+            return { lock: null, problem: `The lockfile ${LOCKFILE_PATH} is a symbolic link, so it was not read.` }
+        }
     } catch (error) {
         const code = (error as NodeJS.ErrnoException).code
         if (code === 'ENOENT' || code === 'ENOTDIR') return { lock: null, problem: null }
         return { lock: null, problem: `${LOCKFILE_PATH} could not be read (${code ?? 'unknown error'}); it will be replaced on the next send` }
     }
+    const buffer = await readFileNoFollow(file, MAX_SCAN_FILE_BYTES)
+    if (buffer === null) return { lock: null, problem: `${LOCKFILE_PATH} could not be read (it must be a readable, regular file of at most ${MAX_SCAN_FILE_BYTES.toLocaleString('en-US')} bytes); it will be replaced on the next send` }
+    const text = buffer.toString('utf8')
     let parsed: unknown
     try {
         parsed = JSON.parse(text)

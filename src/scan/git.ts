@@ -1,18 +1,17 @@
-import { lstat, readFile } from 'node:fs/promises'
+import { lstat } from 'node:fs/promises'
 import path from 'node:path'
 
 import { inside, resolveRepoRoot } from '../lib/evidence.js'
+import { GIT_FILE_MAX_BYTES } from './limits.js'
 import type { RepoRef } from './types.js'
+import { readFileNoFollow } from './walk.js'
 
 const SHA = /^[0-9a-f]{40,64}$/i
 const KEY_MAX = 255
 
 async function readText(file: string): Promise<string | null> {
-    try {
-        return await readFile(file, 'utf8')
-    } catch {
-        return null
-    }
+    const buffer = await readFileNoFollow(file, GIT_FILE_MAX_BYTES)
+    return buffer === null ? null : buffer.toString('utf8')
 }
 
 /** The git directory: `.git` itself, or the target of a `gitdir:` pointer file. */
@@ -37,10 +36,25 @@ async function commonDir(gitDir: string): Promise<string> {
     return text === null || text.trim() === '' ? gitDir : path.resolve(gitDir, text.trim())
 }
 
+/** Whether any path segment from `dir` (exclusive) down to `target` is a symbolic link. */
+async function hasLinkBelow(dir: string, target: string): Promise<boolean> {
+    let current = dir
+    for (const segment of path.relative(dir, target).split(path.sep)) {
+        current = path.join(current, segment)
+        try {
+            if ((await lstat(current)).isSymbolicLink()) return true
+        } catch {
+            return false
+        }
+    }
+    return false
+}
+
 async function resolveRef(dirs: string[], ref: string): Promise<string | null> {
     for (const dir of dirs) {
         const target = path.resolve(dir, ref)
         if (!inside(dir, target)) continue
+        if (await hasLinkBelow(dir, target)) return null
         const text = await readText(target)
         if (text !== null && SHA.test(text.trim())) return text.trim()
     }

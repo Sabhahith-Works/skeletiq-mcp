@@ -3,6 +3,8 @@ import type { FactSheet } from './types.js'
 
 export const MAX_SCAN_FILES = 20_000
 export const MAX_SCAN_FILE_BYTES = 1_000_000
+/** The bound for one git metadata file; a `packed-refs` file can be far over the scan file limit. */
+export const GIT_FILE_MAX_BYTES = 64 * 1024 * 1024
 export const MAX_SCAN_DEPTH = 12
 export const SCAN_DEADLINE_MS = 60_000
 

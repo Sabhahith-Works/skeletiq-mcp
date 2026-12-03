@@ -101,9 +101,10 @@ async function loadIgnoreLayer(
     for (const file of IGNORE_FILES) {
         try {
             const target = path.join(realRoot, dirRel, file)
+            if (file === IMPORT_IGNORE_FILE && (await lstat(path.dirname(target))).isSymbolicLink()) continue
             const info = await lstat(target)
             if (!info.isFile() || info.size > MAX_SCAN_FILE_BYTES) continue
-            const lines = (await readFile(target, 'utf8')).split(/\r?\n/)
+            const lines = (await readFile(target, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW })).split(/\r?\n/)
             patterns.push(...lines)
             if (file === IMPORT_IGNORE_FILE) importPatterns.push(...lines)
         } catch (error) {
@@ -258,19 +259,12 @@ export async function walkRepo(root: string, options: WalkOptions = {}): Promise
     return { files, skipped, truncated: cause !== null, cause }
 }
 
-/** The file's text, or null when it is refused: secret-named, a symlink, outside the root, too large, or not UTF-8. */
-export async function readRepoFile(root: string, rel: string): Promise<string | null> {
+/** The file's bytes, or null for a symlink, a non-regular file, a file over `maxBytes`, or a file swapped between the look and the open. */
+export async function readFileNoFollow(file: string, maxBytes: number): Promise<Buffer | null> {
     try {
-        const realRoot = await realpath(root)
-        const lexical = path.resolve(realRoot, rel)
-        if (lexical === realRoot || !inside(realRoot, lexical)) return null
-        if (isSecretFile(path.relative(realRoot, lexical))) return null
-        const info = await lstat(lexical)
-        if (info.isSymbolicLink() || !info.isFile() || info.size > MAX_SCAN_FILE_BYTES) return null
-        // A link in any parent directory makes the real path differ from the lexical one.
-        if ((await realpath(lexical)) !== lexical) return null
-
-        const handle = await open(lexical, constants.O_RDONLY | constants.O_NOFOLLOW)
+        const info = await lstat(file)
+        if (info.isSymbolicLink() || !info.isFile() || info.size > maxBytes) return null
+        const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW)
         let buffer: Buffer
         try {
             const opened = await handle.stat()
@@ -279,7 +273,26 @@ export async function readRepoFile(root: string, rel: string): Promise<string | 
         } finally {
             await handle.close()
         }
-        if (buffer.length > MAX_SCAN_FILE_BYTES) return null
+        if (buffer.length > maxBytes) return null
+        return buffer
+    } catch {
+        return null
+    }
+}
+
+/** The file's text, or null when it is refused: secret-named, a symlink, outside the root, too large, or not UTF-8. */
+export async function readRepoFile(root: string, rel: string): Promise<string | null> {
+    try {
+        const realRoot = await realpath(root)
+        const lexical = path.resolve(realRoot, rel)
+        if (lexical === realRoot || !inside(realRoot, lexical)) return null
+        if (isSecretFile(path.relative(realRoot, lexical))) return null
+        // A link in any parent directory makes the real path differ from the lexical one.
+        if ((await realpath(lexical)) !== lexical) return null
+        const buffer = await readFileNoFollow(lexical, MAX_SCAN_FILE_BYTES)
+        if (buffer === null) return null
+        // A parent folder swapped for a link during the read makes the real path differ again.
+        if ((await realpath(lexical)) !== lexical) return null
         return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer)
     } catch {
         return null

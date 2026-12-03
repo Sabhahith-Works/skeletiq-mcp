@@ -159,6 +159,22 @@ describe('walkRepo', () => {
         expect(text!.split('\n').findIndex((l) => l.startsWith('three')) + 1).toBe(3)
     })
 
+    it('patterns in an import-ignore behind a linked .skeletiq folder are not applied', async () => {
+        await put('elsewhere/import-ignore', 'samples/\n')
+        await put('samples/a.txt')
+        await symlink(path.join(root, 'elsewhere'), path.join(root, '.skeletiq'))
+        const result = await walkRepo(root)
+        expect(result.files.map((f) => f.path)).toContain('samples/a.txt')
+        expect(result.skipped).toContainEqual({ path: '.skeletiq', reason: 'symlink' })
+    })
+
+    it('readRepoFile still refuses a link in a parent folder', async () => {
+        await put('real/file.txt', 'hello')
+        await symlink(path.join(root, 'real'), path.join(root, 'linkdir'))
+        expect(await readRepoFile(root, 'linkdir/file.txt')).toBeNull()
+        expect(await readRepoFile(root, 'real/file.txt')).toBe('hello')
+    })
+
     it('honours .gitignore, nested .gitignore and .skeletiq/import-ignore', async () => {
         await put('.gitignore', 'ignored.txt\nlogs/\n')
         await put('ignored.txt')
@@ -324,6 +340,37 @@ describe('git metadata', () => {
         await writeFile(path.join(real, 'refs/heads/dev'), `${SHA}\n`)
         await symlink(real, path.join(root, '.git'))
         expect(await readHead(root)).toEqual({ commit: null, branch: null })
+    })
+
+    it('a symlinked HEAD gives no commit and no branch', async () => {
+        await put('real-head', 'ref: refs/heads/main\n')
+        await put('.git/refs/heads/main', `${SHA}\n`)
+        await symlink(path.join(root, 'real-head'), path.join(root, '.git/HEAD'))
+        expect(await readHead(root)).toEqual({ commit: null, branch: null })
+    })
+
+    it('a packed-refs file over 1 MB is still read', async () => {
+        await put('.git/HEAD', 'ref: refs/heads/main\n')
+        const pad = `# ${'p'.repeat(1_000_100)}\n`
+        await put('.git/packed-refs', `${pad}${'c'.repeat(40)} refs/heads/main\n`)
+        expect(await readHead(root)).toEqual({ commit: 'c'.repeat(40), branch: 'main' })
+    })
+
+    it('a linked loose ref gives no commit even when packed-refs holds an older one', async () => {
+        await put('.git/HEAD', 'ref: refs/heads/main\n')
+        await put('.git/packed-refs', `${'b'.repeat(40)} refs/heads/main\n`)
+        await put('real-ref', `${SHA}\n`)
+        await mkdir(path.join(root, '.git/refs/heads'), { recursive: true })
+        await symlink(path.join(root, 'real-ref'), path.join(root, '.git/refs/heads/main'))
+        expect(await readHead(root)).toEqual({ commit: null, branch: 'main' })
+    })
+
+    it('a linked .git/refs folder gives no commit', async () => {
+        await put('.git/HEAD', 'ref: refs/heads/main\n')
+        await put('.git/packed-refs', `${'b'.repeat(40)} refs/heads/main\n`)
+        await put('realrefs/heads/main', `${SHA}\n`)
+        await symlink(path.join(root, 'realrefs'), path.join(root, '.git/refs'))
+        expect(await readHead(root)).toEqual({ commit: null, branch: 'main' })
     })
 
     it('test_strips_credentials_from_remote_url', async () => {
