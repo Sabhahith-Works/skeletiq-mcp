@@ -38,6 +38,40 @@ const RESOURCES: Record<string, ResourceRule> = {
     azurerm_postgresql_flexible_server: { kind: 'database', technology: 'PostgreSQL', label: 'service' },
     azurerm_storage_account: { kind: 'storage', technology: 'Azure Storage', label: 'bucket' },
     azurerm_servicebus_queue: { kind: 'queue', technology: 'Azure Service Bus', label: 'queue' },
+    oci_core_instance: { kind: 'service', technology: 'Oracle Cloud Compute', label: 'service' },
+    oci_containerengine_cluster: { kind: 'service', technology: 'Oracle Kubernetes Engine', label: 'service' },
+    oci_database_autonomous_database: { kind: 'database', technology: 'Oracle Autonomous Database', label: 'service' },
+    oci_mysql_mysql_db_system: { kind: 'database', technology: 'Oracle MySQL HeatWave', label: 'service' },
+    oci_objectstorage_bucket: { kind: 'storage', technology: 'Oracle Object Storage', label: 'bucket' },
+    oci_streaming_stream: { kind: 'queue', technology: 'Oracle Streaming', label: 'topic' },
+    oci_load_balancer_load_balancer: { kind: 'gateway', technology: 'Oracle Load Balancer', label: 'service' },
+    oci_apigateway_gateway: { kind: 'gateway', technology: 'Oracle API Gateway', label: 'service' },
+    oci_functions_function: { kind: 'service', technology: 'Oracle Functions', label: 'service' },
+    cloudflare_worker_script: { kind: 'service', technology: 'Cloudflare Workers', label: 'service' },
+    cloudflare_workers_script: { kind: 'service', technology: 'Cloudflare Workers', label: 'service' },
+    cloudflare_r2_bucket: { kind: 'storage', technology: 'Cloudflare R2', label: 'bucket' },
+    cloudflare_d1_database: { kind: 'database', technology: 'Cloudflare D1', label: 'service' },
+    cloudflare_workers_kv_namespace: { kind: 'cache', technology: 'Cloudflare Workers KV', label: 'service' },
+    cloudflare_queue: { kind: 'queue', technology: 'Cloudflare Queues', label: 'queue' },
+    cloudflare_pages_project: { kind: 'service', technology: 'Cloudflare Pages', label: 'service' },
+    cloudflare_load_balancer: { kind: 'gateway', technology: 'Cloudflare Load Balancing', label: 'service' },
+    aws_eks_cluster: { kind: 'service', technology: 'Amazon EKS', label: 'service' },
+    aws_msk_cluster: { kind: 'queue', technology: 'Amazon MSK', label: 'service' },
+    aws_opensearch_domain: { kind: 'database', technology: 'Amazon OpenSearch Service', label: 'service' },
+    aws_api_gateway_rest_api: { kind: 'gateway', technology: 'Amazon API Gateway', label: 'service' },
+    aws_apigatewayv2_api: { kind: 'gateway', technology: 'Amazon API Gateway', label: 'service' },
+    aws_cloudfront_distribution: { kind: 'cdn', technology: 'Amazon CloudFront', label: 'service' },
+    google_cloud_run_v2_service: { kind: 'service', technology: 'Google Cloud Run', label: 'service' },
+    google_cloudfunctions2_function: { kind: 'service', technology: 'Google Cloud Functions', label: 'service' },
+    google_bigquery_dataset: { kind: 'database', technology: 'Google BigQuery', label: 'service' },
+    google_firestore_database: { kind: 'database', technology: 'Google Firestore', label: 'service' },
+    google_redis_instance: { kind: 'cache', technology: 'Google Memorystore', label: 'service' },
+    azurerm_linux_web_app: { kind: 'service', technology: 'Azure App Service', label: 'service' },
+    azurerm_container_app: { kind: 'service', technology: 'Azure Container Apps', label: 'service' },
+    azurerm_function_app: { kind: 'service', technology: 'Azure Functions', label: 'service' },
+    azurerm_cosmosdb_account: { kind: 'database', technology: 'Azure Cosmos DB', label: 'service' },
+    azurerm_servicebus_namespace: { kind: 'queue', technology: 'Azure Service Bus', label: 'service' },
+    azurerm_redis_cache: { kind: 'cache', technology: 'Azure Cache for Redis', label: 'service' },
 }
 
 class UnbalancedError extends Error {
@@ -212,7 +246,9 @@ export const readTerraform: Reader = async (files, read) => {
                     continue
                 }
                 const attr = block.attrs.get('name') ?? block.attrs.get('bucket')
-                const value = literal(attr?.value)
+                const literalValue = literal(attr?.value)
+                // `(default)` is a project's fixed default database name, not a chosen name.
+                const value = literalValue === '(default)' ? null : literalValue
                 const key = `terraform:${dir === '.' ? '' : `${dir}/`}${block.type}.${block.label}`
                 // The citation runs from the header to the attribute that holds the name.
                 const end = value === null ? block.start : (attr?.line ?? block.start)

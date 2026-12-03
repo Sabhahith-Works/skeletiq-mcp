@@ -234,7 +234,18 @@ describe('scanRepo', () => {
         expect(text).toContain('Nothing found')
         expect(text).toContain('compose files')
         expect(text).toContain('Dockerfiles')
+        expect(text).toContain('Helm charts')
+        expect(text).toContain('Terraform')
+        for (const name of ['Cargo.toml', 'Gemfile', 'composer.json', '.csproj', 'Procfile', 'fly.toml', 'Serverless and SAM templates', 'Spring config']) {
+            expect(text).toContain(name)
+        }
         expect(text).toContain('not a git checkout')
+    })
+
+    it('prints a note about code-defined infrastructure under the header', async () => {
+        const root = await tempRepo({ 'infra/cdk.json': '{}\n' })
+        const text = renderPreview(await scanRepo(root))
+        expect(text).toContain('Note: Infrastructure here is defined in code (infra/cdk.json)')
     })
 
     it('reads Terraform resources into units', async () => {

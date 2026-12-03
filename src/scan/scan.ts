@@ -330,6 +330,9 @@ export async function scanRepo(root: string, options: ScanOptions = {}): Promise
     return scanWith(root, options, READERS)
 }
 
+/** Files that mark infrastructure written as a program, which no reader parses. */
+const CODE_INFRA_FILES = ['cdk.json', 'Pulumi.yaml']
+
 /** `scanRepo` with the readers chosen by the caller. */
 export async function scanWith(root: string, options: ScanOptions, readers: NamedReader[]): Promise<FactSheet> {
     const isReadError = (rel: string) =>
@@ -443,6 +446,17 @@ export async function scanWith(root: string, options: ScanOptions, readers: Name
 
     const envNames = [...new Set(results.flatMap((result) => result.envNames))].sort(compare)
 
+    const notes: string[] = []
+    for (const name of CODE_INFRA_FILES) {
+        const found = walk.files.find((file) => file.path === name || file.path.endsWith(`/${name}`))
+        if (found !== undefined) {
+            notes.push(
+                `Infrastructure here is defined in code (${found.path}), which the scan does not read. ` +
+                    'Parts it defines are missing from this scan; describe them to your agent or add them in the review.',
+            )
+        }
+    }
+
     return {
         schema_version: IMPORT_SCHEMA_VERSION,
         repo,
@@ -454,5 +468,6 @@ export async function scanWith(root: string, options: ScanOptions, readers: Name
         skipped: skippedList,
         skipped_counts: Object.fromEntries(Object.entries(skippedCounts).sort(([a], [b]) => compare(a, b))),
         truncated: walk.truncated || refused.size > 0,
+        ...(notes.length > 0 ? { notes } : {}),
     }
 }

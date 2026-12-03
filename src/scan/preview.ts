@@ -12,7 +12,10 @@ export const TABLE_ROWS = 50
 export const SKIPPED_PATHS_SHOWN = 5
 
 const LOOKED_FOR =
-    'compose files, Kubernetes manifests, Dockerfiles, package manifests (package.json, pyproject.toml, requirements.txt, go.mod, pom.xml, build.gradle), env templates (.env.example) and OpenAPI files'
+    'compose files, Kubernetes manifests, Helm charts, Dockerfiles, package manifests (package.json, pyproject.toml, requirements.txt, go.mod, pom.xml, build.gradle, build.gradle.kts, Cargo.toml, Gemfile, composer.json, .csproj), Procfile, fly.toml, Serverless and SAM templates, env templates (.env.example), Spring config, OpenAPI specs and Terraform'
+
+/** The longest note `renderPreview` prints before it cuts with an ellipsis. */
+const NOTE_MAX = 400
 
 /** The longest repository value `display` prints before it cuts with an ellipsis. */
 export const DISPLAY_MAX = 120
@@ -138,6 +141,8 @@ export function renderPreview(sheet: FactSheet): string {
             ? 'The scan was cut short: a limit on files or time stopped it, so this list may be missing parts.'
             : 'The scan was not cut short.',
     )
+
+    for (const note of sheet.notes ?? []) out.push(`Note: ${display(note, NOTE_MAX)}`)
 
     const empty = sheet.units.length === 0 && sheet.connections.length === 0 && sheet.signals.length === 0
     if (empty) {

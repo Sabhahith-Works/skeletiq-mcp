@@ -146,6 +146,8 @@ export interface FactSheet {
     skipped: SkippedPath[]
     skipped_counts: Record<string, number>
     truncated: boolean
+    /** Plain statements about what the scan did not read. Shown in the preview, never sent in a proposal. */
+    notes?: string[]
 }
 
 // ─── The request (sent) ──────────────────────────────────────────────
