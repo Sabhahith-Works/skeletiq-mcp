@@ -77,7 +77,7 @@ describe('readTerraform', () => {
     it('a module block yields no unit', async () => {
         const result = await run()
         expect(result.units.map((u) => u.key).filter((k) => k.includes('network'))).toEqual([])
-        expect(result.units).toHaveLength(12)
+        expect(result.units).toHaveLength(16)
     })
 
     it('never walks the Terraform cache folder', async () => {
@@ -85,7 +85,7 @@ describe('readTerraform', () => {
         await writeFile(path.join(root, '.terraform', 'modules', 'x.tf'), 'resource "aws_sqs_queue" "hidden" {\n  name = "hidden"\n}\n')
         const result = await run()
         expect(result.units.map((u) => u.name)).not.toContain('hidden')
-        expect(result.units).toHaveLength(12)
+        expect(result.units).toHaveLength(16)
     })
 
     it('skips a file with unbalanced braces as unparseable', async () => {
@@ -99,6 +99,7 @@ describe('readTerraform', () => {
         await rm(path.join(root, 'interpolated.tf'))
         await rm(path.join(root, 'heredoc.tf'))
         await rm(path.join(root, 'oci.tf'))
+        await rm(path.join(root, 'servers.tf'))
         await rm(path.join(root, 'cloudflare.tf'))
         await writeFile(path.join(root, 'odd.tf'), 'resource "aws_sqs_queue" "${var.x}" {\n  name = "q"\n}\n')
         const result = await run()
@@ -139,6 +140,7 @@ describe('readTerraform', () => {
         await rm(path.join(root, 'interpolated.tf'))
         await rm(path.join(root, 'heredoc.tf'))
         await rm(path.join(root, 'oci.tf'))
+        await rm(path.join(root, 'servers.tf'))
         await rm(path.join(root, 'cloudflare.tf'))
         await writeFile(
             path.join(root, 'mix.tf'),
@@ -160,6 +162,10 @@ describe('readTerraform', () => {
 
 const RESOURCE_KINDS: [string, string][] = [
     ['oci_core_instance', 'service'],
+    ['aws_instance', 'service'],
+    ['google_compute_instance', 'service'],
+    ['azurerm_linux_virtual_machine', 'service'],
+    ['azurerm_windows_virtual_machine', 'service'],
     ['oci_containerengine_cluster', 'service'],
     ['oci_database_autonomous_database', 'database'],
     ['oci_mysql_mysql_db_system', 'database'],

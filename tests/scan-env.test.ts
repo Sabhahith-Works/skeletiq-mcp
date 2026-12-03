@@ -17,8 +17,8 @@ async function run(reader: typeof readEnvNames) {
 }
 
 describe('third-party table', () => {
-    it('lists 74 services', () => {
-        expect(THIRD_PARTY_SERVICES).toHaveLength(74)
+    it('lists 82 services', () => {
+        expect(THIRD_PARTY_SERVICES).toHaveLength(82)
     })
 
     it('matches a prefix followed by an underscore or the end of the name, nothing fuzzier', () => {
@@ -53,6 +53,52 @@ describe('third-party table', () => {
         expect(matchDependency('npm', 'stripe')?.name).toBe('Stripe')
         expect(matchDependency('npm', 'stripe-mock')).toBeNull()
         expect(matchDependency('pypi', 'Sentry_SDK')?.name).toBe('Sentry')
+    })
+})
+
+describe('new providers by variable name', () => {
+    const cases: [string, string][] = [
+        ['WHATSAPP_ACCESS_TOKEN', 'WhatsApp'],
+        ['WHATSAPP_API_VERSION', 'WhatsApp'],
+        ['WHATSAPP_APP_SECRET', 'WhatsApp'],
+        ['WHATSAPP_BUSINESS_ACCOUNT_ID', 'WhatsApp'],
+        ['WHATSAPP_CLOUD_TOKEN', 'WhatsApp'],
+        ['WHATSAPP_PHONE_NUMBER_ID', 'WhatsApp'],
+        ['WHATSAPP_TOKEN', 'WhatsApp'],
+        ['WHATSAPP_VERIFY_TOKEN', 'WhatsApp'],
+        ['WHATSAPP_WEBHOOK_SECRET', 'WhatsApp'],
+        ['META_CAPI_TOKEN', 'Meta'],
+        ['META_PIXEL_ID', 'Meta'],
+        ['META_WABA_ID', 'Meta'],
+        ['META_DATASET_ID', 'Meta'],
+        ['FB_PIXEL_ID', 'Meta'],
+        ['UMAMI_WEBSITE_ID', 'Umami'],
+        ['GOOGLE_DATA_MANAGER_KEY', 'Google Data Manager'],
+        ['GOOGLE_ADS_DEVELOPER_TOKEN', 'Google Ads'],
+        ['FACEBOOK_APP_ID', 'Facebook'],
+        ['FACEBOOK_CLIENT_SECRET', 'Facebook'],
+        ['TWITTER_APP_KEY', 'Twitter'],
+        ['TWITTER_API_KEY', 'Twitter'],
+        ['TWITTER_CLIENT_ID', 'Twitter'],
+        ['TWITTER_CONSUMER_KEY', 'Twitter'],
+        ['TWITTER_BEARER_TOKEN', 'Twitter'],
+        ['DRAWIO_URL', 'diagrams.net'],
+        ['GOOGLE_APP_ID', 'Google OAuth'],
+        ['GOOGLE_APP_SECRET', 'Google OAuth'],
+    ]
+    it.each(cases)('%s names %s', (name, provider) => {
+        expect(matchEnvName(name)?.name).toBe(provider)
+    })
+
+    it('matches the hosts of Umami and Google Data Manager', () => {
+        expect(matchHost('cloud.umami.is')?.name).toBe('Umami')
+        expect(matchHost('datamanager.googleapis.com')?.name).toBe('Google Data Manager')
+    })
+
+    it('public profile settings name no provider', () => {
+        for (const name of ['NEXT_PUBLIC_WHATSAPP_NUMBER', 'TWITTER_HANDLE', 'FACEBOOK_URL', 'META_TITLE', 'GOOGLE_APPLICATION_CREDENTIALS']) {
+            expect(matchEnvName(name), name).toBeNull()
+        }
     })
 })
 

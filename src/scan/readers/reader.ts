@@ -55,14 +55,29 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** An image reference without its tag or digest: `ghcr.io/acme/api:1.2` becomes `ghcr.io/acme/api`. */
+/** An image reference with each `${NAME:-default}` replaced by its default and every variable still left (`${...}` or `$NAME`) replaced by one `$`. */
+export function maskedImage(image: string): string {
+    let text = image
+    for (;;) {
+        const defaulted = withDefaults(text)
+        const next = defaulted === text ? text.replace(/\$\{[^{}]*\}/g, '$') : defaulted
+        if (next === text) break
+        text = next
+    }
+    return text.replace(/\$\w+/g, '$')
+}
+
+/** An image reference without its tag or digest: `ghcr.io/acme/api:1.2` becomes `ghcr.io/acme/api`. Null when the name still holds a variable. */
 export function imageName(image: unknown): string | null {
     if (typeof image !== 'string' || image.trim() === '') return null
-    const noDigest = image.trim().split('@')[0] ?? ''
-    const slash = noDigest.lastIndexOf('/')
-    const colon = noDigest.indexOf(':', slash + 1)
-    const name = colon === -1 ? noDigest : noDigest.slice(0, colon)
-    return name === '' ? null : name
+    const noDigest = maskedImage(image.trim()).split('@')[0] ?? ''
+    const segments = noDigest.split('/')
+    while (segments.length > 1 && (segments[0] ?? '').includes('$')) segments.shift()
+    const rest = segments.join('/')
+    const slash = rest.lastIndexOf('/')
+    const colon = rest.indexOf(':', slash + 1)
+    const name = colon === -1 ? rest : rest.slice(0, colon)
+    return name === '' || name.includes('$') ? null : name
 }
 
 /** The text with every regular-expression metacharacter escaped. */

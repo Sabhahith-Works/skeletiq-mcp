@@ -248,6 +248,24 @@ describe('walkRepo', () => {
         expect((await walkRepo(root)).files.map((f) => f.path)).toEqual(['.env.example'])
     })
 
+    it('.env.example.complete is a template', async () => {
+        await put('.env.example.complete', 'A=')
+        expect(isEnvTemplate('.env.example.complete')).toBe(true)
+        expect(isEnvTemplate('.env.SAMPLE.Full')).toBe(true)
+        expect(await readRepoFile(root, '.env.example.complete')).toBe('A=')
+    })
+
+    it('.env.example.local is never opened', async () => {
+        await put('.env.example.local', 'A=1')
+        expect(isEnvTemplate('.env.example.local')).toBe(false)
+        expect(await readRepoFile(root, '.env.example.local')).toBeNull()
+    })
+
+    it('server.pem.example.full is not a template', async () => {
+        await put('server.pem.example.full', 'KEY')
+        expect(isEnvTemplate('server.pem.example.full')).toBe(false)
+    })
+
     it('reads a compose file under a build folder and leaves a gitignored build folder out', async () => {
         await put('build/docker/docker-compose.yml', 'services: {}\n')
         await put('web/.gitignore', 'build/\n')

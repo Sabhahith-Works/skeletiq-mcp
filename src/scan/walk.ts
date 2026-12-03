@@ -6,6 +6,7 @@ import { inside, resolveRepoRoot } from '../lib/evidence.js'
 import {
     ALWAYS_SKIPPED_DIRS,
     ENV_TEMPLATE_SUFFIXES,
+    ENV_TEMPLATE_TAILS,
     MAX_SCAN_DEPTH,
     MAX_SCAN_FILE_BYTES,
     MAX_SCAN_FILES,
@@ -57,6 +58,14 @@ function templateBase(name: string): string | null {
     const lower = name.toLowerCase()
     for (const suffix of ENV_TEMPLATE_SUFFIXES) {
         if (lower.endsWith(suffix) && name.length > suffix.length) return name.slice(0, -suffix.length)
+    }
+    if (lower.startsWith('.env')) {
+        for (const suffix of ENV_TEMPLATE_SUFFIXES) {
+            for (const tail of ENV_TEMPLATE_TAILS) {
+                const ending = `${suffix}.${tail.toLowerCase()}`
+                if (lower.endsWith(ending) && name.length > ending.length) return name.slice(0, -ending.length)
+            }
+        }
     }
     return null
 }

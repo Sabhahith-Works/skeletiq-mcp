@@ -24,7 +24,7 @@ import { classifyImage, commandText, isHelper } from '../rules/technologies.js'
 import type { Classification } from '../rules/technologies.js'
 import { isEnvTemplate } from '../walk.js'
 import { classifyDockerfile } from './dockerfile.js'
-import { emptyResult, envHosts, envProviders, errorCode, hostsIn, imageName, isRecord, keyedLines, usesTemplate, wholeToken, withDefaults } from './reader.js'
+import { emptyResult, envHosts, envProviders, errorCode, hostsIn, imageName, isRecord, keyedLines, maskedImage, usesTemplate, wholeToken, withDefaults } from './reader.js'
 import type { EnvEntry, ReadFile, Reader, ReaderResult } from './reader.js'
 
 const COMPOSE_FILE = /^(docker-)?compose.*\.ya?ml$/i
@@ -300,7 +300,7 @@ export const readCompose: Reader = async (files, read) => {
                     if (!evidence) continue
                     const body = isRecord(service) ? service : {}
                     const unitKey = `compose:${name}`
-                    const imageText = typeof body.image === 'string' ? body.image : null
+                    const imageText = typeof body.image === 'string' ? maskedImage(body.image) : null
                     const known = (imageText !== null ? classifyImage(imageText) : null) ?? (await classifyBuild(body.build, composeDir, paths, read))
                     const image: Classification | null = known?.kind === 'gateway' && mountsPages(body.volumes) ? { ...known, kind: 'service' } : known
                     const helper = imageText !== null && isHelper(imageText, commandText(body.command))

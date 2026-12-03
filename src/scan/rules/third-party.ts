@@ -53,7 +53,7 @@ const ENTRIES: ThirdPartyEntry[] = [
     { name: 'Google Gemini', envPrefixes: ['GEMINI'], dependencies: { npm: ['@google/generative-ai', '@google/genai'], pypi: ['google-generativeai', 'google-genai', 'langchain-google-genai'], go: ['github.com/google/generative-ai-go'], maven: none, rubygems: ['gemini-ai'], composer: ['google-gemini-php/client'], nuget: ['Google.GenAI'] } },
     { name: 'Mistral', envPrefixes: ['MISTRAL'], dependencies: { npm: ['@mistralai/mistralai'], pypi: ['mistralai'], go: none, maven: none, rubygems: ['mistral-ai'], nuget: ['Mistral.SDK'] } },
     { name: 'Hugging Face', envPrefixes: ['HUGGINGFACE', 'HUGGING_FACE', 'HF'], dependencies: { npm: ['@huggingface/inference'], pypi: ['huggingface-hub'], go: none, maven: none, cargo: ['hf-hub'] } },
-    { name: 'Google OAuth', envPrefixes: ['GOOGLE_CLIENT', 'GOOGLE_OAUTH'], dependencies: { npm: ['google-auth-library', '@react-oauth/google'], pypi: ['google-auth-oauthlib'], go: none, maven: ['google-api-client'], rubygems: ['omniauth-google-oauth2'], composer: ['league/oauth2-google'], nuget: ['Microsoft.AspNetCore.Authentication.Google'] } },
+    { name: 'Google OAuth', envPrefixes: ['GOOGLE_CLIENT', 'GOOGLE_OAUTH', 'GOOGLE_APP_ID', 'GOOGLE_APP_SECRET'], dependencies: { npm: ['google-auth-library', '@react-oauth/google'], pypi: ['google-auth-oauthlib'], go: none, maven: ['google-api-client'], rubygems: ['omniauth-google-oauth2'], composer: ['league/oauth2-google'], nuget: ['Microsoft.AspNetCore.Authentication.Google'] } },
     { name: 'Auth0', envPrefixes: ['AUTH0'], dependencies: { npm: ['auth0', '@auth0/auth0-react', '@auth0/nextjs-auth0'], pypi: ['auth0-python'], go: ['github.com/auth0/go-auth0'], maven: ['auth0'], rubygems: ['auth0'], composer: ['auth0/auth0-php', 'auth0/login'], nuget: ['Auth0.AspNetCore.Authentication', 'Auth0.ManagementApi'] } },
     { name: 'Clerk', envPrefixes: ['CLERK'], dependencies: { npm: ['@clerk/clerk-sdk-node', '@clerk/nextjs', '@clerk/clerk-react'], pypi: ['clerk-backend-api'], go: ['github.com/clerk/clerk-sdk-go', 'github.com/clerk/clerk-sdk-go/v2'], maven: none, rubygems: ['clerk-sdk-ruby'], composer: ['clerkinc/backend-php'], nuget: ['Clerk.BackendAPI'] } },
     { name: 'Okta', envPrefixes: ['OKTA'], dependencies: { npm: ['@okta/okta-sdk-nodejs', '@okta/okta-auth-js'], pypi: ['okta'], go: ['github.com/okta/okta-sdk-golang', 'github.com/okta/okta-sdk-golang/v2', 'github.com/okta/okta-sdk-golang/v3', 'github.com/okta/okta-sdk-golang/v4', 'github.com/okta/okta-sdk-golang/v5'], maven: ['okta-sdk-api'], rubygems: ['oktakit'], composer: ['okta/sdk', 'socialiteproviders/okta'], nuget: ['Okta.Sdk'] } },
@@ -102,6 +102,14 @@ const ENTRIES: ThirdPartyEntry[] = [
     { name: 'Amazon Comprehend', envPrefixes: none, dependencies: { npm: ['@aws-sdk/client-comprehend'], pypi: none, go: ['github.com/aws/aws-sdk-go-v2/service/comprehend'], maven: none, cargo: ['aws-sdk-comprehend'], rubygems: ['aws-sdk-comprehend'], nuget: ['AWSSDK.Comprehend'] } },
     { name: 'Tigris', envPrefixes: ['TIGRIS'], dependencies: { npm: none, pypi: none, go: none, maven: none } },
     { name: "Let's Encrypt", envPrefixes: ['LETSENCRYPT'], dependencies: { npm: none, pypi: none, go: none, maven: none } },
+    { name: 'WhatsApp', envPrefixes: ['WHATSAPP_ACCESS', 'WHATSAPP_API', 'WHATSAPP_APP', 'WHATSAPP_BUSINESS', 'WHATSAPP_CLOUD', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_TOKEN', 'WHATSAPP_VERIFY', 'WHATSAPP_WEBHOOK'], dependencies: { npm: none, pypi: none, go: none, maven: none } },
+    { name: 'Meta', envPrefixes: ['META_CAPI', 'META_PIXEL', 'META_WABA', 'META_DATASET', 'FB_PIXEL'], dependencies: { npm: none, pypi: none, go: none, maven: none } },
+    { name: 'Umami', envPrefixes: ['UMAMI'], dependencies: { npm: none, pypi: none, go: none, maven: none } },
+    { name: 'Google Data Manager', envPrefixes: ['GOOGLE_DATA_MANAGER'], dependencies: { npm: none, pypi: none, go: none, maven: none } },
+    { name: 'Google Ads', envPrefixes: ['GOOGLE_ADS'], dependencies: { npm: none, pypi: none, go: none, maven: none } },
+    { name: 'Facebook', envPrefixes: ['FACEBOOK_APP', 'FACEBOOK_CLIENT'], dependencies: { npm: none, pypi: none, go: none, maven: none } },
+    { name: 'Twitter', envPrefixes: ['TWITTER_APP', 'TWITTER_API', 'TWITTER_CLIENT', 'TWITTER_CONSUMER', 'TWITTER_BEARER'], dependencies: { npm: none, pypi: none, go: none, maven: none } },
+    { name: 'diagrams.net', envPrefixes: ['DRAWIO'], dependencies: { npm: none, pypi: none, go: none, maven: none } },
     // Known by host only.
     { name: 'Gmail SMTP', envPrefixes: none, dependencies: { npm: none, pypi: none, go: none, maven: none } },
     { name: 'ExchangeRatesAPI', envPrefixes: none, dependencies: { npm: none, pypi: none, go: none, maven: none } },
@@ -123,6 +131,8 @@ const HOSTS: Record<string, string> = {
     'storage.tigris.dev': 'Tigris',
     'r2.cloudflarestorage.com': 'Cloudflare R2',
     'api.letsencrypt.org': "Let's Encrypt",
+    'umami.is': 'Umami',
+    'datamanager.googleapis.com': 'Google Data Manager',
 }
 
 const NO_DEPENDENCIES = { cargo: none, rubygems: none, composer: none, nuget: none }

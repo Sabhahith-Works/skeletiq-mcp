@@ -46,6 +46,10 @@ const RESOURCES: Record<string, ResourceRule> = {
     azurerm_postgresql_flexible_server: { kind: 'database', technology: 'PostgreSQL', label: 'service' },
     azurerm_storage_account: { kind: 'storage', technology: 'Azure Storage', label: 'bucket' },
     azurerm_servicebus_queue: { kind: 'queue', technology: 'Azure Service Bus', label: 'queue' },
+    aws_instance: { kind: 'service', technology: 'Amazon EC2', label: 'service' },
+    google_compute_instance: { kind: 'service', technology: 'Google Compute Engine', label: 'service' },
+    azurerm_linux_virtual_machine: { kind: 'service', technology: 'Azure Virtual Machines', label: 'service' },
+    azurerm_windows_virtual_machine: { kind: 'service', technology: 'Azure Virtual Machines', label: 'service' },
     oci_core_instance: { kind: 'service', technology: 'Oracle Cloud Compute', label: 'service' },
     oci_containerengine_cluster: { kind: 'service', technology: 'Oracle Kubernetes Engine', label: 'service' },
     oci_database_autonomous_database: { kind: 'database', technology: 'Oracle Autonomous Database', label: 'service' },
@@ -83,6 +87,11 @@ const RESOURCES: Record<string, ResourceRule> = {
     azurerm_servicebus_namespace: { kind: 'queue', technology: 'Azure Service Bus', label: 'service' },
     azurerm_redis_cache: { kind: 'cache', technology: 'Azure Cache for Redis', label: 'service' },
 }
+
+/** The technologies of the resource types that are plain servers. */
+export const SERVER_TECHNOLOGIES: ReadonlySet<string> = new Set(
+    ['aws_instance', 'google_compute_instance', 'azurerm_linux_virtual_machine', 'azurerm_windows_virtual_machine', 'oci_core_instance'].map((type) => RESOURCES[type]!.technology),
+)
 
 /** The top-level arguments and blocks of a service's resource that hold the settings it runs with. */
 const SETTINGS = ['config', 'environment', 'app_settings', 'service_config', 'template']

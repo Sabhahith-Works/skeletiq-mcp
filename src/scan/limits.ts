@@ -45,6 +45,9 @@ export const SECRET_FILE_PATTERNS: readonly string[] = [
 
 export const ENV_TEMPLATE_SUFFIXES: readonly string[] = ['.example', '.sample', '.template']
 
+/** The words that may follow a template suffix: `.env.example.complete`. */
+export const ENV_TEMPLATE_TAILS: readonly string[] = ['complete', 'full', 'all', 'minimal']
+
 export const SKIP_REASONS = [
     'secret_file',
     'symlink',

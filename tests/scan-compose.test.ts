@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { scanRepo } from '../src/scan/scan.js'
 import { canonicalKey } from '../src/scan/keys.js'
+import { imageName } from '../src/scan/readers/reader.js'
 import { readCompose } from '../src/scan/readers/compose.js'
 import { readRepoFile, walkRepo } from '../src/scan/walk.js'
 
@@ -283,6 +284,53 @@ accounts:
             expect(unit?.canonical_key, image).toBe(`compose:${name}`)
             expect(canonicalKey(unit!).canonical_key, image).toBe(`service:${name}`)
         }
+    })
+
+    it('an image that is only a required variable gives no technology', async () => {
+        await put('docker-compose.yml', 'services:\n  web:\n    image: ${IMAGE_WEB:?set IMAGE_WEB}\n')
+        const unit = (await run()).units.find((u) => u.name === 'web')
+        expect(unit?.technology).toBeNull()
+        expect(unit?.kind).toBe('service')
+    })
+
+    it('an image with a default is read from the default', async () => {
+        await put('docker-compose.yml', 'services:\n  db:\n    image: ${IMAGE:-postgres:16}\n')
+        const unit = (await run()).units.find((u) => u.name === 'db')
+        expect(unit?.kind).toBe('database')
+        expect(unit?.technology).toBe('PostgreSQL')
+    })
+
+    it('an image named inside an error message is not read', async () => {
+        await put('docker-compose.yml', 'services:\n  db:\n    image: ${IMAGE_DB:?set it, e.g. docker.io/library/postgres:16}\n')
+        const unit = (await run()).units.find((u) => u.name === 'db')
+        expect(unit?.kind).toBe('service')
+        expect(unit?.technology).toBeNull()
+    })
+
+    it('nested variables keep a default image and never read an error message', async () => {
+        await put('docker-compose.yml', 'services:\n  db:\n    image: ${IMAGE:-${REG:-docker.io}/postgres:16}\n  other:\n    image: ${IMAGE_DB:?set ${X} or docker.io/library/postgres:16}\n')
+        const units = (await run()).units
+        const db = units.find((u) => u.name === 'db')
+        expect(db?.kind).toBe('database')
+        expect(db?.technology).toBe('PostgreSQL')
+        const other = units.find((u) => u.name === 'other')
+        expect(other?.kind).toBe('service')
+        expect(other?.technology).toBeNull()
+    })
+
+    it('reads the name of an image that holds variables', () => {
+        const cases: [string, string | null][] = [
+            ['${IMAGE_WEB:?set IMAGE_WEB}', null],
+            ['${IMAGE:-postgres:16}', 'postgres'],
+            ['${REG:?x}/web:1', 'web'],
+            ['acme/${APP}:1', null],
+            ['web-${ENV}:1', null],
+            ['nginx:${TAG}', 'nginx'],
+            ['${IMAGE:-${REG:-docker.io}/postgres:16}', 'docker.io/postgres'],
+            ['${IMAGE:-postgres:${V}}', 'postgres'],
+            ['${IMAGE_DB:?set ${X} or docker.io/library/postgres:16}', null],
+        ]
+        for (const [image, expected] of cases) expect(imageName(image), image).toBe(expected)
     })
 
     it('a helper command makes a service of a known image and keeps its technology', async () => {
