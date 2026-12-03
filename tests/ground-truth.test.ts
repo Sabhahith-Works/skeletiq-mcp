@@ -61,18 +61,12 @@ const ACCEPTED_MISSES: Readonly<Record<string, readonly string[]>> = {
  * Repos whose connection recall is left out of the connections bar, with the reason. The table still
  * shows their recall.
  */
-const ACCEPTED_CONNECTION_ROWS: Readonly<Record<string, string>> = {
-    'epic-stack':
-        'its 2 links are stated only by an env template, which does not say which part uses a variable, and by a LiteFS config file, which no reader reads',
-    'microsecend-mdeket_spring-cloud-movie-recommendation':
-        'all 6 links are found the other way round: the label follows the data (config server to service), the scan records who uses whom (service to config server)',
-}
+const ACCEPTED_CONNECTION_ROWS: Readonly<Record<string, string>> = {}
 
 /** Labelled providers the scan is not expected to find, by repo. Each entry needs a comment with the reason. */
 const ACCEPTED_THIRD_PARTY: Readonly<Record<string, readonly string[]>> = {
-    // `composer.json` lists no client of theirs (the sign-in ones come with `laravel/socialite`). They are named in
-    // `.env.example.complete`, which is not a template name the scan opens, in test settings and in PHP source.
-    bookstack: ['Facebook', 'GitHub', 'Google OAuth', 'Slack', 'Twitter', 'diagrams.net', 'Gravatar'],
+    // Named only in a comment of its env template, and in PHP source.
+    bookstack: ['Gravatar'],
     // Named in a LiteFS config file (`other/litefs.yml`), which no reader reads, and in a setup script.
     'epic-stack': ['Fly.io Consul'],
     // Its host is named only in Java source.
@@ -85,12 +79,8 @@ const ACCEPTED_THIRD_PARTY: Readonly<Record<string, readonly string[]>> = {
 
 /** Components whose scanned kind may differ from the label's, by repo. Each entry needs a comment with the reason. */
 const ACCEPTED_KIND_MISMATCH: Readonly<Record<string, readonly string[]>> = {
-    'microsecend-apssouza22_java-microservice': [
-        // Its pom.xml lists no gateway library: it forwards requests in Java source.
-        'gateway',
-        // Labelled a service, but it is an NGINX image whose config passes every request on to `gateway`.
-        'proxy',
-    ],
+    // Its pom.xml lists no gateway library: it forwards requests in Java source.
+    'microsecend-apssouza22_java-microservice': ['gateway'],
     // Its image (`weaveworksdemos/edge-router`) is not a known one and its Dockerfile is in another repo.
     'sock-shop': ['edge-router'],
     // Its pom.xml lists the Spring Cloud Gateway starter, though nothing in its source uses it.
