@@ -290,6 +290,47 @@ describe('the proposal', () => {
         expect(built.request.units?.every((u) => u.state === 'observed')).toBe(true)
     })
 
+    const cited = async (names: string[], lines: number): Promise<ScanUnit[]> => {
+        for (const name of names) await writeFile(path.join(root, `${name}.yml`), `${name}\n`.repeat(lines))
+        return names.map((name) =>
+            unit(name, {
+                evidence: Array.from({ length: lines }, (_, i) => ({ path: `${name}.yml`, start_line: i + 1, end_line: i + 1 })),
+            }),
+        )
+    }
+
+    it("a grouped part cites each unit before any unit's second citation", async () => {
+        const units = await cited(['a', 'b', 'c'], 3)
+        const built = await buildProposal(root, sheet({ units, signals: [] }), {
+            grouping: 'agent',
+            components: [{ name: 'All', type: 'service', unit_keys: units.map((u) => u.key) }],
+        })
+        expect(built.request.components[0]!.evidence!.map((e) => e.path)).toEqual(['a.yml', 'b.yml', 'c.yml', 'a.yml', 'b.yml'])
+        expect(built.problems).toEqual(['Component "All": 4 of its 9 citations were not sent (the limit is 5); each unit keeps its own.'])
+    })
+
+    it('a unit with more citations than the limit says how many were not sent', async () => {
+        const units = await cited(['a'], 7)
+        const built = await buildProposal(root, sheet({ units, signals: [] }), { grouping: 'scan_only' })
+        expect(built.request.components[0]!.evidence).toHaveLength(5)
+        expect(built.problems).toEqual(['2 scan citations were not sent (the limit is 5 per unit, signal and connection).'])
+    })
+
+    it('a grouped part within the limit has no note', async () => {
+        const units = await cited(['a', 'b'], 2)
+        const built = await buildProposal(root, sheet({ units, signals: [] }), {
+            grouping: 'agent',
+            components: [{ name: 'Pair', type: 'service', unit_keys: units.map((u) => u.key) }],
+        })
+        expect(built.request.components[0]!.evidence!.map((e) => [e.path, e.start_line])).toEqual([
+            ['a.yml', 1],
+            ['b.yml', 1],
+            ['a.yml', 2],
+            ['b.yml', 2],
+        ])
+        expect(built.problems).toEqual([])
+    })
+
     const declaredEdge = (source: string, target: string, protocol: string | null = null) => ({
         key: `compose:${source}->compose:${target}`,
         source: `compose:${source}`,

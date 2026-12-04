@@ -221,28 +221,42 @@ function clip(text: string | undefined, max: number): string | undefined {
     return trimmed === '' ? undefined : trimmed.slice(0, max)
 }
 
+/** Takes each list's first entry, then each list's second, and so on, until `max` are picked; `left` counts the rest. */
+function interleave(lists: CodeEvidence[][], max: number): { picked: CodeEvidence[]; left: number } {
+    const picked: CodeEvidence[] = []
+    const longest = Math.max(0, ...lists.map((list) => list.length))
+    for (let index = 0; index < longest && picked.length < max; index += 1) {
+        for (const list of lists) {
+            const item = list[index]
+            if (item !== undefined && picked.length < max) picked.push(item)
+        }
+    }
+    return { picked, left: lists.reduce((sum, list) => sum + list.length, 0) - picked.length }
+}
+
 /** A component for a set of units: one unit keeps that unit's state; a group is the agent's proposal. */
 function component(
     id: string,
     input: { name: string; type: UnitKind; description?: string | undefined; technology?: string | undefined },
     units: ScanUnit[],
     evidenceFor: (unit: ScanUnit) => CodeEvidence[],
-): Component {
+): { component: Component; left: number } {
     const first = units[0] as ScanUnit
+    const { picked, left } = interleave(units.map(evidenceFor), MAX_IMPORT_EVIDENCE)
     const out: Component = {
         id,
         name: input.name.trim().slice(0, NAME_MAX) || first.name,
         type: input.type,
         scan_confidence: units.length === 1 ? first.state : 'proposed',
         unit_keys: units.map((unit) => unit.key),
-        evidence: units.flatMap(evidenceFor).slice(0, MAX_IMPORT_EVIDENCE),
+        evidence: picked,
     }
     const technology = clip(input.technology, NAME_MAX) ?? first.technology ?? undefined
     if (technology !== undefined) out.technology = technology
     const description = clip(input.description, DESCRIPTION_MAX)
     if (description !== undefined) out.description = description
     if (input.type === 'external') out.third_party = true
-    return out
+    return { component: out, left }
 }
 
 function signalQuestion(signal: ScanSignal, owner: string, evidence: CodeEvidence[], text?: string): Question {
@@ -332,7 +346,14 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
         signalQuestion(signal, ownerName(signal), signalEvidence.get(signal.key) ?? [], text)
 
     const add = (id: string, spec: Parameters<typeof component>[1], units: ScanUnit[]): void => {
-        components.push(component(id, spec, units, evidenceFor))
+        const built = component(id, spec, units, evidenceFor)
+        components.push(built.component)
+        if (built.left > 0) {
+            const total = units.reduce((sum, unit) => sum + evidenceFor(unit).length, 0)
+            problems.push(
+                `Component "${display(built.component.name, PROBLEM_TEXT_MAX)}": ${built.left} of its ${total} citations were not sent (the limit is ${MAX_IMPORT_EVIDENCE}); each unit keeps its own.`,
+            )
+        }
         for (const unit of units) unitComponent.set(unit.key, id)
     }
 
@@ -385,6 +406,13 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
     for (const connection of sheet.connections) {
         const ends = [byKey.get(connection.source)?.name, byKey.get(connection.target)?.name].filter((name): name is string => name !== undefined)
         connectionEvidence.set(connection.key, await evidenceOf(root, connection.evidence, ends))
+    }
+
+    const cutCitations = [sheet.units, sheet.signals, sheet.connections]
+        .flat()
+        .reduce((sum, item) => sum + Math.max(0, item.evidence.length - MAX_IMPORT_EVIDENCE), 0)
+    if (cutCitations > 0) {
+        problems.push(`${cutCitations} scan citations were not sent (the limit is ${MAX_IMPORT_EVIDENCE} per unit, signal and connection).`)
     }
 
     // Declared connections come from the sheet; one is sent per pair of components.
