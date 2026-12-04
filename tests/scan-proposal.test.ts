@@ -331,6 +331,26 @@ describe('the proposal', () => {
         expect(built.problems).toEqual([])
     })
 
+    it('a grouped part of units each over the limit says both cuts once', async () => {
+        const units = await cited(['a', 'b'], 7)
+        const built = await buildProposal(root, sheet({ units, signals: [] }), {
+            grouping: 'agent',
+            components: [{ name: 'All', type: 'service', unit_keys: units.map((u) => u.key) }],
+        })
+        expect(built.request.components[0]!.evidence!.map((e) => [e.path, e.start_line])).toEqual([
+            ['a.yml', 1],
+            ['b.yml', 1],
+            ['a.yml', 2],
+            ['b.yml', 2],
+            ['a.yml', 3],
+        ])
+        expect(built.request.units!.map((u) => u.evidence!.length)).toEqual([5, 5])
+        expect(built.problems).toEqual([
+            'Component "All": 5 of its 10 citations were not sent (the limit is 5); each unit keeps its own.',
+            '4 scan citations were not sent (the limit is 5 per unit, signal and connection).',
+        ])
+    })
+
     const declaredEdge = (source: string, target: string, protocol: string | null = null) => ({
         key: `compose:${source}->compose:${target}`,
         source: `compose:${source}`,
