@@ -67,6 +67,14 @@ describe('lockfile', () => {
         })
     })
 
+    it('a lockfile that starts with a byte-order mark is read', async () => {
+        await mkdir(path.join(root, '.skeletiq'))
+        await writeFile(path.join(root, LOCKFILE_PATH), '\uFEFF' + JSON.stringify(lock({ last_proposal_id: 'bom-id' })))
+        const read = await readLockfile(root)
+        expect(read.problem).toBeNull()
+        expect(read.lock?.last_proposal_id).toBe('bom-id')
+    })
+
     it('writes the hidden folder and reads the file back', async () => {
         await writeLockfile(root, lock({ last_proposal_id: 'p1' }))
         const read = await readLockfile(root)

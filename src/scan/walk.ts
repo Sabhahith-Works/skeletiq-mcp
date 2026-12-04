@@ -98,6 +98,11 @@ interface IgnoreLayer {
     unignores: (rel: string) => boolean
 }
 
+/** The text without a leading U+FEFF character. */
+export function stripLeadingBom(text: string): string {
+    return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+}
+
 const ABSENT_CODES = new Set(['ENOENT', 'ENOTDIR'])
 
 /** The layer for one directory, or the error code of an ignore file that exists but could not be read. */
@@ -113,7 +118,7 @@ async function loadIgnoreLayer(
             if (file === IMPORT_IGNORE_FILE && (await lstat(path.dirname(target))).isSymbolicLink()) continue
             const info = await lstat(target)
             if (!info.isFile() || info.size > MAX_SCAN_FILE_BYTES) continue
-            const lines = (await readFile(target, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW })).split(/\r?\n/)
+            const lines = stripLeadingBom(await readFile(target, { encoding: 'utf8', flag: constants.O_RDONLY | constants.O_NOFOLLOW })).split(/\r?\n/)
             patterns.push(...lines)
             if (file === IMPORT_IGNORE_FILE) importPatterns.push(...lines)
         } catch (error) {
@@ -302,7 +307,8 @@ export async function readRepoFile(root: string, rel: string): Promise<string | 
         if (buffer === null) return null
         // A parent folder swapped for a link during the read makes the real path differ again.
         if ((await realpath(lexical)) !== lexical) return null
-        return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer)
+        // The decoder's default drops a leading byte-order mark, so the text matches the same file without one.
+        return new TextDecoder('utf-8', { fatal: true }).decode(buffer)
     } catch {
         return null
     }

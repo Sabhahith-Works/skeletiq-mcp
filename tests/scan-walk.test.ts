@@ -413,3 +413,21 @@ describe('git metadata', () => {
         expect(ref).toMatchObject({ key: 'repo', key_source: 'folder', name: 'repo', commit: null, scope_path: null })
     })
 })
+
+describe('byte-order mark', () => {
+    it('readRepoFile drops a leading byte-order mark', async () => {
+        await writeFile(path.join(root, 'a.json'), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('{"a":1}')]))
+        expect(await readRepoFile(root, 'a.json')).toBe('{"a":1}')
+    })
+
+    it('an ignore file that starts with a byte-order mark still applies its first pattern', async () => {
+        await mkdir(path.join(root, '.skeletiq'))
+        await mkdir(path.join(root, 'vendored'))
+        await writeFile(path.join(root, '.skeletiq', 'import-ignore'), '\uFEFFvendored/\n')
+        await writeFile(path.join(root, 'vendored', 'x.txt'), 'x')
+        await writeFile(path.join(root, 'kept.txt'), 'x')
+        const result = await walkRepo(root)
+        expect(result.files.some((f) => f.path.startsWith('vendored/'))).toBe(false)
+        expect(result.files.map((f) => f.path)).toContain('kept.txt')
+    })
+})

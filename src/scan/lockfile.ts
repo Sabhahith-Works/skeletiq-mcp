@@ -13,7 +13,7 @@ import { readLines } from './anchor.js'
 import { MAX_SCAN_FILE_BYTES } from './limits.js'
 import { isRecord } from './readers/reader.js'
 import type { LineRef } from './types.js'
-import { readFileNoFollow } from './walk.js'
+import { readFileNoFollow, stripLeadingBom } from './walk.js'
 
 export const LOCKFILE_PATH = '.skeletiq/scan.lock.json'
 export const LOCKFILE_VERSION = 1 as const
@@ -79,7 +79,7 @@ export async function readLockfile(root: string): Promise<{ lock: Lockfile | nul
     }
     const buffer = await readFileNoFollow(file, MAX_SCAN_FILE_BYTES)
     if (buffer === null) return { lock: null, problem: `${LOCKFILE_PATH} could not be read (it must be a readable, regular file of at most ${MAX_SCAN_FILE_BYTES.toLocaleString('en-US')} bytes); it will be replaced on the next send` }
-    const text = buffer.toString('utf8')
+    const text = stripLeadingBom(buffer.toString('utf8'))
     let parsed: unknown
     try {
         parsed = JSON.parse(text)

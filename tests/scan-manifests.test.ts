@@ -1,3 +1,5 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -536,5 +538,36 @@ describe('what a Dockerfile builds', () => {
         const unit = await build('FROM ubuntu:20.04\nRUN apt-get install -y apache2 && \\\n    a2enmod rewrite proxy proxy_http\nCMD apache2ctl -D FOREGROUND\n')
         expect(unit).toMatchObject({ kind: 'gateway', technology: 'Apache HTTP Server' })
         expect((await build('FROM ubuntu:20.04\nRUN apt-get install -y apache2 && a2enmod rewrite\n'))?.kind).toBe('service')
+    })
+})
+
+describe('byte-order mark', () => {
+    async function unitsFor(file: string, text: string) {
+        const root = await mkdtemp(path.join(tmpdir(), 'scan-bom-'))
+        try {
+            await writeFile(path.join(root, file), text)
+            const walked = await walkRepo(root)
+            return await readManifests(walked.files, (rel) => readRepoFile(root, rel))
+        } finally {
+            await rm(root, { recursive: true, force: true })
+        }
+    }
+
+    it('a package.json that starts with a byte-order mark is read like one without', async () => {
+        const text = JSON.stringify({ name: 'web', dependencies: { express: '^4.0.0' } }, null, 2)
+        const plain = await unitsFor('package.json', text)
+        const marked = await unitsFor('package.json', '\uFEFF' + text)
+        expect(plain.units.length).toBeGreaterThan(0)
+        expect(marked.units).toEqual(plain.units)
+        expect(marked.skipped.filter((s) => s.reason === 'unparseable')).toEqual([])
+    })
+
+    it('a pyproject.toml that starts with a byte-order mark is read like one without', async () => {
+        const text = '[project]\nname = "api"\ndependencies = ["fastapi>=0.100"]\n'
+        const plain = await unitsFor('pyproject.toml', text)
+        const marked = await unitsFor('pyproject.toml', '\uFEFF' + text)
+        expect(plain.units.length).toBeGreaterThan(0)
+        expect(marked.units).toEqual(plain.units)
+        expect(marked.skipped.filter((s) => s.reason === 'unparseable')).toEqual([])
     })
 })
