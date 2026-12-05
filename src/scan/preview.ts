@@ -4,6 +4,7 @@
  * Each table shows at most `TABLE_ROWS` rows and says how many more there are.
  */
 
+import { folderLabel } from './keys.js'
 import type { FactSheet, LineRef, UnitKind } from './types.js'
 import { UNIT_KINDS } from './types.js'
 
@@ -74,8 +75,10 @@ function sectionRows(sheet: FactSheet, name: SectionName): SectionRows {
             const rows: string[] = []
             for (const kind of UNIT_KINDS) {
                 for (const unit of sheet.units.filter((u) => u.kind === kind)) {
+                    const folder = folderLabel(unit, sheet.units)
+                    const name = folder === null ? display(unit.name) : `${display(unit.name)} (${display(folder)})`
                     rows.push(
-                        `${kind} | ${display(unit.name)} | ${display(unit.technology)} | ${unit.state} | ${unit.identity} | ${cite(unit.evidence[0])} | ${display(unit.key)}`,
+                        `${kind} | ${name} | ${display(unit.technology)} | ${unit.state} | ${unit.identity} | ${cite(unit.evidence[0])} | ${display(unit.key)}`,
                     )
                 }
             }

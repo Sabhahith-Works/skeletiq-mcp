@@ -11,6 +11,7 @@
 import { createHash } from 'node:crypto'
 
 import { checkAnchor, checkCitation, checkReadable, readLines, type AnchorResult, type CitationResult } from './anchor.js'
+import { composeFolder, folderLabel } from './keys.js'
 import { hashLines, readLockfile, type LockEntry, type Lockfile, type Resolution } from './lockfile.js'
 import { display } from './preview.js'
 import {
@@ -259,6 +260,51 @@ function component(
     return { component: out, left }
 }
 
+/** `name (folder)`, or `name` when that would be longer than `NAME_MAX`. */
+function withFolder(name: string, folder: string): string {
+    const named = `${name} (${folder})`
+    return named.length > NAME_MAX ? name : named
+}
+
+/**
+ * Adds a folder to the names of components that would otherwise read alike; only components that hold compose
+ * units of one folder are renamed. A component in `ownNamed` whose first unit is a compose service another folder
+ * also defines gets that unit's folder. Then, among components whose names match after trimming and lower-casing,
+ * when the folders all differ, each outside the repo root gets its folder. Ids, unit keys and evidence are not changed.
+ */
+function nameFolders(components: Component[], ownNamed: Set<string>, byKey: Map<string, ScanUnit>, units: ScanUnit[]): void {
+    const folderOf = (item: Component): string | null => {
+        const folders = new Set(
+            (item.unit_keys ?? []).map((key) => {
+                const unit = byKey.get(key)
+                return unit === undefined ? null : composeFolder(unit)
+            }),
+        )
+        const [only] = folders
+        return folders.size === 1 && only !== undefined ? only : null
+    }
+    for (const item of components) {
+        if (!ownNamed.has(item.id)) continue
+        const first = byKey.get(item.unit_keys?.[0] ?? '')
+        const folder = first === undefined ? null : folderLabel(first, units)
+        if (folder !== null && folderOf(item) === folder) item.name = withFolder(item.name, folder)
+    }
+    const alike = new Map<string, Component[]>()
+    for (const item of components) {
+        const name = item.name.trim().toLowerCase()
+        alike.set(name, [...(alike.get(name) ?? []), item])
+    }
+    for (const same of alike.values()) {
+        if (same.length < 2) continue
+        const folders = same.map(folderOf)
+        if (folders.some((folder) => folder === null) || new Set(folders).size !== folders.length) continue
+        same.forEach((item, index) => {
+            const folder = folders[index] as string
+            if (folder !== '.') item.name = withFolder(item.name, folder)
+        })
+    }
+}
+
 function signalQuestion(signal: ScanSignal, owner: string, evidence: CodeEvidence[], text?: string): Question {
     const hint = signal.hint === null ? '' : ` (${signal.hint})`
     const own = `${owner} may depend on ${signal.name}${hint}; what does it point at?`
@@ -345,8 +391,11 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
     const questionFor = (signal: ScanSignal, text?: string): Question =>
         signalQuestion(signal, ownerName(signal), signalEvidence.get(signal.key) ?? [], text)
 
-    const add = (id: string, spec: Parameters<typeof component>[1], units: ScanUnit[]): void => {
+    // Components whose name the connector took from their first unit rather than from the agent.
+    const ownNamed = new Set<string>()
+    const add = (id: string, spec: Parameters<typeof component>[1], units: ScanUnit[], own = false): void => {
         const built = component(id, spec, units, evidenceFor)
+        if (own || spec.name.trim() === '') ownNamed.add(id)
         components.push(built.component)
         if (built.left > 0) {
             const total = units.reduce((sum, unit) => sum + evidenceFor(unit).length, 0)
@@ -373,7 +422,7 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
             add(idFor(units), group, units)
         }
         const left = sheet.units.filter((unit) => !unitComponent.has(unit.key))
-        for (const unit of left) add(idFor([unit]), { name: unit.name, type: unit.kind, technology: unit.technology ?? undefined }, [unit])
+        for (const unit of left) add(idFor([unit]), { name: unit.name, type: unit.kind, technology: unit.technology ?? undefined }, [unit], true)
         if (left.length > 0 && (input.components?.length ?? 0) > 0) {
             problems.push(`${left.length} unit(s) were not in any component; each became its own component.`)
         }
@@ -388,8 +437,9 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
             const named = [unused.slice(0, -1).join(', '), ...unused.slice(-1)].filter((part) => part !== '').join(' and ')
             problems.push(`grouping is scan_only, so the ${named} you passed were not used. Pass grouping: agent to use them.`)
         }
-        for (const unit of sheet.units) add(idFor([unit]), { name: unit.name, type: unit.kind, technology: unit.technology ?? undefined }, [unit])
+        for (const unit of sheet.units) add(idFor([unit]), { name: unit.name, type: unit.kind, technology: unit.technology ?? undefined }, [unit], true)
     }
+    nameFolders(components, ownNamed, byKey, sheet.units)
 
     // Signals: each ends as a connection, a dismissal or a question.
     const signals = new Map(sheet.signals.map((signal) => [signal.key, signal]))

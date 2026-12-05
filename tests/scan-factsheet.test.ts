@@ -408,6 +408,17 @@ describe('renderPreview', () => {
         expect(renderPreview(cut)).toContain('The scan was cut short')
     })
 
+    it('shows the folder beside a service name two compose folders define', async () => {
+        const db = 'services:\n  db:\n    image: postgres:16\n'
+        const two = renderPreview(await scanRepo(await tempRepo({ 'svc-a/docker-compose.yml': db, 'svc-b/docker-compose.yml': db })))
+        expect(two).toContain('| db (svc-a) |')
+        expect(two).toContain('| db (svc-b) |')
+        expect(two).toContain('| compose:svc-a:db')
+        const one = renderPreview(await scanRepo(await tempRepo({ 'docker-compose.yml': db })))
+        expect(one).toMatch(/\| db \| PostgreSQL \|/)
+        expect(one).not.toContain('db (')
+    })
+
     it('caps a table at 50 rows and counts the rest', async () => {
         const sheet = await scanRepo(FIXTURE)
         const unit = sheet.units[0]

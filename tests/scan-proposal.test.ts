@@ -6,7 +6,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -1171,5 +1171,123 @@ describe('question text', () => {
         expect(texts.length).toBeGreaterThan(0)
         for (const text of texts) expect(text).not.toMatch(/\b(manifest|compose|k8s):/)
         expect(texts.some((t) => t.startsWith('shop may depend on'))).toBe(true)
+    })
+})
+
+describe('parts named alike in two compose folders', () => {
+    const COMPOSE_DB = 'services:\n  db:\n    image: postgres:16\n'
+
+    /** A `db` service of the compose file in `folder` (`.` for the repo root), cited on the lines that name it. */
+    async function folderDb(folder: string): Promise<ScanUnit> {
+        const file = folder === '.' ? 'docker-compose.yml' : `${folder}/docker-compose.yml`
+        await mkdir(path.dirname(path.join(root, file)), { recursive: true })
+        await writeFile(path.join(root, file), COMPOSE_DB)
+        return unit('db', {
+            key: folder === '.' ? 'compose:db' : `compose:${folder}:db`,
+            canonical_key: 'service:db',
+            identity: 'weak',
+            kind: 'database',
+            evidence: [{ path: file, start_line: 2, end_line: 3 }],
+        })
+    }
+
+    function namesOf(request: { components: { name: string; unit_keys?: string[] | undefined }[] }): [string, string][] {
+        return request.components.map((c) => [c.unit_keys?.[0] ?? '', c.name])
+    }
+
+    it('names two same-named parts by their folders', async () => {
+        const a = await folderDb('svc-a')
+        const b = await folderDb('svc-b')
+        const { run, api } = setup([POST_OK], sheet({ units: [a, b], signals: [] }))
+        const parts = (first: ScanUnit, second: ScanUnit): ProposeInput['components'] => [
+            { name: 'db', type: 'database', unit_keys: [first.key] },
+            { name: 'db', type: 'database', unit_keys: [second.key] },
+        ]
+        const dry = await run({ components: parts(a, b) })
+        expect((await run({ components: parts(a, b), confirm_digest: digestOf(dry) })).isError).toBeFalsy()
+        // The second send lists the parts the other way round; each keeps the id it was given.
+        const again = await run({ components: parts(b, a) })
+        expect((await run({ components: parts(b, a), confirm_digest: digestOf(again) })).isError).toBeFalsy()
+
+        const [first, second] = posts(api).map((call) => call.body as { components: { id: string; name: string; unit_keys: string[]; evidence: { status: string }[] }[] })
+        expect(namesOf(first!)).toEqual([
+            ['compose:svc-a:db', 'db (svc-a)'],
+            ['compose:svc-b:db', 'db (svc-b)'],
+        ])
+        expect(namesOf(second!)).toEqual([
+            ['compose:svc-b:db', 'db (svc-b)'],
+            ['compose:svc-a:db', 'db (svc-a)'],
+        ])
+        for (const body of [first!, second!]) {
+            for (const part of body.components) expect(part.evidence.map((e) => e.status)).toEqual(['verified'])
+        }
+        const ids = (body: typeof first) => Object.fromEntries(body!.components.map((c) => [c.unit_keys[0], c.id]))
+        expect(ids(first)).toEqual({ 'compose:svc-a:db': 'imp_db', 'compose:svc-b:db': 'imp_db_2' })
+        expect(ids(second)).toEqual(ids(first))
+    })
+
+    it('leaves a name the agent made unique', async () => {
+        const a = await folderDb('svc-a')
+        const b = await folderDb('svc-b')
+        const built = await buildProposal(root, sheet({ units: [a, b], signals: [] }), {
+            grouping: 'agent',
+            components: [
+                { name: 'orders db', type: 'database', unit_keys: [a.key] },
+                { name: 'billing db', type: 'database', unit_keys: [b.key] },
+            ],
+        })
+        expect(namesOf(built.request)).toEqual([
+            ['compose:svc-a:db', 'orders db'],
+            ['compose:svc-b:db', 'billing db'],
+        ])
+    })
+
+    it('names the root service plainly beside a folder\'s', async () => {
+        const top = await folderDb('.')
+        const b = await folderDb('svc-b')
+        const fact = sheet({ units: [top, b], signals: [] })
+        const scanOnly = await buildProposal(root, fact, { grouping: 'scan_only' })
+        expect(namesOf(scanOnly.request)).toEqual([
+            ['compose:db', 'db'],
+            ['compose:svc-b:db', 'db (svc-b)'],
+        ])
+        const agent = await buildProposal(root, fact, {
+            grouping: 'agent',
+            components: [
+                { name: 'DB ', type: 'database', unit_keys: [top.key] },
+                { name: 'db', type: 'database', unit_keys: [b.key] },
+            ],
+        })
+        expect(namesOf(agent.request)).toEqual([
+            ['compose:db', 'DB'],
+            ['compose:svc-b:db', 'db (svc-b)'],
+        ])
+        for (const part of agent.request.components) expect(part.evidence?.map((e) => e.status)).toEqual(['verified'])
+    })
+
+    it('leaves a part of two folders, one folder, or a name past the limit as it was', async () => {
+        const a = await folderDb('svc-a')
+        const b = await folderDb('svc-b')
+        const mixed = await buildProposal(root, sheet({ units: [a, b, unit('api')], signals: [] }), {
+            grouping: 'agent',
+            components: [
+                { name: 'db', type: 'database', unit_keys: [a.key, b.key] },
+                { name: 'db', type: 'service', unit_keys: ['compose:api'] },
+            ],
+        })
+        expect(mixed.request.components.map((c) => c.name)).toEqual(['db', 'db'])
+
+        const lone = await buildProposal(root, sheet({ units: [a, unit('api')], signals: [] }), { grouping: 'scan_only' })
+        expect(lone.request.components.map((c) => c.name)).toEqual(['db', 'api'])
+
+        const long = 'd'.repeat(255)
+        const wide = await buildProposal(root, sheet({ units: [a, b], signals: [] }), {
+            grouping: 'agent',
+            components: [
+                { name: long, type: 'database', unit_keys: [a.key] },
+                { name: long, type: 'database', unit_keys: [b.key] },
+            ],
+        })
+        expect(wide.request.components.map((c) => c.name)).toEqual([long, long])
     })
 })
