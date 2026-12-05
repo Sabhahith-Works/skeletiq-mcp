@@ -454,8 +454,14 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
     // A scanned connection whose key is over the cap is left out of the request, with a note.
     const scannedConnections = sheet.connections.filter((connection) => {
         if (proposedConnection.shape.key.safeParse(connection.key).success) return true
-        const ends = [connection.source, connection.target].map((unitKey) => display(unitKey, PROBLEM_KEY_MAX))
-        problems.push(`Connection ${ends.join(' -> ')}: its key is over ${proposedConnection.shape.key.maxLength} characters, so it was left out. Raise it in questions instead.`)
+        const ends = [connection.source, connection.target].map((unitKey) => {
+            const unit = byKey.get(unitKey)
+            return unit ? display(unit.name, PROBLEM_TEXT_MAX) : display(unitKey, PROBLEM_KEY_MAX)
+        })
+        const sourceUnit = byKey.get(connection.source)
+        const folder = sourceUnit ? composeFolder(sourceUnit) : null
+        const where = folder !== null && folder !== '.' ? ` in ${display(folder, PROBLEM_KEY_MAX)}` : ''
+        problems.push(`Connection ${ends.join(' -> ')}${where}: its key is over ${proposedConnection.shape.key.maxLength} characters, so it was left out. Raise it in questions instead.`)
         return false
     })
 

@@ -664,22 +664,26 @@ describe('compose files in different folders', () => {
 
     it('leaves out a connection whose key a deep folder makes too long', async () => {
         const deep = ['a'.repeat(130), 'b'.repeat(130)].join('/')
-        await put(`${deep}/compose.yml`, 'services:\n  api:\n    image: node:20\n    depends_on:\n      - db\n  db:\n    image: postgres:16\n')
+        await put(`${deep}/compose.yml`, 'services:\n  api:\n    image: node:20\n    depends_on:\n      - db\n  db:\n    image: postgres:16\n  worker:\n    image: node:20\n    depends_on:\n      - db\n')
         await put('docker-compose.yml', 'services:\n  web:\n    image: node:20\n    depends_on:\n      - cache\n  cache:\n    image: redis:7\n')
         const sheet = await scanRepo(root)
         const api = `compose:${deep}:api`
         const db = `compose:${deep}:db`
         const tooLong = `${api}->${db}`
+        const workerTooLong = `compose:${deep}:worker->${db}`
         expect(api.length).toBeLessThanOrEqual(512)
         expect(db.length).toBeLessThanOrEqual(512)
         expect(tooLong.length).toBeGreaterThan(512)
-        expect(sheet.connections.map((c) => c.key).sort()).toEqual(['compose:web->compose:cache', tooLong].sort())
+        expect(workerTooLong.length).toBeGreaterThan(512)
+        expect(sheet.connections.map((c) => c.key).sort()).toEqual(['compose:web->compose:cache', tooLong, workerTooLong].sort())
 
         const built = await buildProposal(root, sheet, { grouping: 'scan_only' })
         expect(importProposalRequest.safeParse(built.request).success).toBe(true)
         expect(built.request.unit_connections?.map((c) => c.key)).toEqual(['compose:web->compose:cache'])
         expect(built.request.units?.map((u) => u.key)).toEqual(expect.arrayContaining([api, db, 'compose:web', 'compose:cache']))
         expect(JSON.stringify(built.request)).not.toContain(tooLong)
-        expect(built.problems.some((problem) => problem.startsWith('Connection ') && problem.endsWith(': its key is over 512 characters, so it was left out. Raise it in questions instead.'))).toBe(true)
+        const note = (source: string) => `Connection ${source} -> db in ${deep.slice(0, 100)}…: its key is over 512 characters, so it was left out. Raise it in questions instead.`
+        expect(built.problems).toContain(note('api'))
+        expect(built.problems).toContain(note('worker'))
     })
 })
