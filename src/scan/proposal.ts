@@ -119,6 +119,13 @@ const QUESTION_HASH_LENGTH = 16
 const PROBLEM_KEY_MAX = 100
 const PROBLEM_TEXT_MAX = 60
 
+/** `value` as `display` shows it, cut to its last `max` characters after a leading '…', so paths that share a parent keep the part that differs. */
+function displayTail(value: string, max: number): string {
+    const shown = display(value, Number.POSITIVE_INFINITY)
+    const chars = Array.from(shown)
+    return chars.length > max ? `…${chars.slice(-max).join('')}` : shown
+}
+
 /** JSON with object keys sorted, so equal values serialise to equal text. */
 export function canonicalJson(value: unknown): string {
     return JSON.stringify(sortKeys(value))
@@ -460,7 +467,7 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
         })
         const sourceUnit = byKey.get(connection.source)
         const folder = sourceUnit ? composeFolder(sourceUnit) : null
-        const where = folder !== null && folder !== '.' ? ` in ${display(folder, PROBLEM_KEY_MAX)}` : ''
+        const where = folder !== null && folder !== '.' ? ` in ${displayTail(folder, PROBLEM_KEY_MAX)}` : ''
         problems.push(`Connection ${ends.join(' -> ')}${where}: its key is over ${proposedConnection.shape.key.maxLength} characters, so it was left out. Raise it in questions instead.`)
         return false
     })

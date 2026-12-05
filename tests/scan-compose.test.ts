@@ -682,8 +682,30 @@ describe('compose files in different folders', () => {
         expect(built.request.unit_connections?.map((c) => c.key)).toEqual(['compose:web->compose:cache'])
         expect(built.request.units?.map((u) => u.key)).toEqual(expect.arrayContaining([api, db, 'compose:web', 'compose:cache']))
         expect(JSON.stringify(built.request)).not.toContain(tooLong)
-        const note = (source: string) => `Connection ${source} -> db in ${deep.slice(0, 100)}…: its key is over 512 characters, so it was left out. Raise it in questions instead.`
+        const note = (source: string) => `Connection ${source} -> db in …${deep.slice(-100)}: its key is over 512 characters, so it was left out. Raise it in questions instead.`
         expect(built.problems).toContain(note('api'))
         expect(built.problems).toContain(note('worker'))
+    })
+    it('tells two deep sibling compose folders apart in the too-long note', async () => {
+        const parent = ['a'.repeat(130), 'b'.repeat(120)].join('/')
+        const body = 'services:\n  api:\n    image: node:20\n    depends_on:\n      - db\n  db:\n    image: postgres:16\n'
+        await put(`${parent}/svc-a/compose.yml`, body)
+        await put(`${parent}/svc-b/compose.yml`, body)
+        const sheet = await scanRepo(root)
+        expect(sheet.connections).toHaveLength(2)
+        for (const connection of sheet.connections) expect(connection.key.length).toBeGreaterThan(512)
+        const built = await buildProposal(root, sheet, { grouping: 'scan_only' })
+        const note = (folder: string) => `Connection api -> db in …${folder.slice(-100)}: its key is over 512 characters, so it was left out. Raise it in questions instead.`
+        expect(built.problems).toContain(note(`${parent}/svc-a`))
+        expect(built.problems).toContain(note(`${parent}/svc-b`))
+        const lines = built.problems.filter((line) => line.startsWith('Connection '))
+        expect(new Set(lines).size).toBe(2)
+    })
+
+    it('names the services of a root compose connection whose key is too long, with no folder', async () => {
+        await put('compose.yml', `services:\n  ${'x'.repeat(250)}:\n    image: node:20\n    depends_on:\n      - ${'y'.repeat(250)}\n  ${'y'.repeat(250)}:\n    image: postgres:16\n`)
+        const sheet = await scanRepo(root)
+        const built = await buildProposal(root, sheet, { grouping: 'scan_only' })
+        expect(built.problems).toEqual([`Connection ${'x'.repeat(60)}… -> ${'y'.repeat(60)}…: its key is over 512 characters, so it was left out. Raise it in questions instead.`])
     })
 })
