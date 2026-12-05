@@ -1,7 +1,9 @@
 /**
  * Reads Docker Compose files: one unit per `services` key (or, in a version 1 file with no
  * `services` key, per top-level key), with `depends_on`, `links` and `external_links`
- * to a service of the same folder as declared connections.
+ * to a service of the same folder as declared connections. A unit is keyed by its folder and service
+ * name (`composeKey`): the files of one folder merge into one unit per service, and same-named
+ * services of two folders are two units.
  * Environment values are read to find hosts that name another service and are never stored;
  * only the variable name is. A variable whose value is such a host (a URL, `host:port`, or the value
  * of a `..._HOST`-like variable) connects the two services, as does one in the command (`-h db`); a
@@ -23,6 +25,7 @@ import type { LineRef, ScanConnection, ScanSignal, ScanUnit } from '../types.js'
 import { classifyImage, commandText, isHelper } from '../rules/technologies.js'
 import type { Classification } from '../rules/technologies.js'
 import { isEnvTemplate } from '../walk.js'
+import { composeKey } from '../keys.js'
 import { classifyDockerfile } from './dockerfile.js'
 import { emptyResult, envHosts, envProviders, errorCode, hostsIn, imageName, isRecord, keyedLines, maskedImage, usesTemplate, wholeToken, withDefaults } from './reader.js'
 import type { EnvEntry, ReadFile, Reader, ReaderResult } from './reader.js'
@@ -299,7 +302,7 @@ export const readCompose: Reader = async (files, read) => {
                     const evidence = keyedLines(file.path, doc, [...prefix, name], file.textLines)
                     if (!evidence) continue
                     const body = isRecord(service) ? service : {}
-                    const unitKey = `compose:${name}`
+                    const unitKey = composeKey(composeDir, name)
                     const imageText = typeof body.image === 'string' ? maskedImage(body.image) : null
                     const known = (imageText !== null ? classifyImage(imageText) : null) ?? (await classifyBuild(body.build, composeDir, paths, read))
                     const image: Classification | null = known?.kind === 'gateway' && mountsPages(body.volumes) ? { ...known, kind: 'service' } : known
@@ -338,7 +341,7 @@ export const readCompose: Reader = async (files, read) => {
                     const seen = new Set<string>()
                     for (const { target, field, entry } of targets) {
                         if (target === name || !names.has(target) || !defined.has(target)) continue
-                        const connectionKey = `${unitKey}->compose:${target}`
+                        const connectionKey = `${unitKey}->${composeKey(composeDir, target)}`
                         if (seen.has(connectionKey)) continue
                         seen.add(connectionKey)
                         // The whole list or mapping that holds the entry.
@@ -346,20 +349,20 @@ export const readCompose: Reader = async (files, read) => {
                         connections.push({
                             key: connectionKey,
                             source: unitKey,
-                            target: `compose:${target}`,
+                            target: composeKey(composeDir, target),
                             protocol: null,
                             evidence: [{ path: file.path, start_line: span.start_line, end_line: span.end_line }],
                         })
                     }
 
                     const connect = (target: string, at: LineRef, entryName: string) => {
-                        const connectionKey = `${unitKey}->compose:${target}`
+                        const connectionKey = `${unitKey}->${composeKey(composeDir, target)}`
                         if (target === name || seen.has(connectionKey)) return
                         seen.add(connectionKey)
                         // A value written as an alias (`DB_HOST: *host`) leaves only the entry's name on its line.
                         const cited = file.textLines.slice(at.start_line - 1, at.end_line).join('\n')
                         const token = [target, entryName].find((text) => wholeToken(text).test(cited))
-                        connections.push({ key: connectionKey, source: unitKey, target: `compose:${target}`, protocol: null, evidence: [token === undefined ? at : { ...at, match: { token, in: 'lines' } }] })
+                        connections.push({ key: connectionKey, source: unitKey, target: composeKey(composeDir, target), protocol: null, evidence: [token === undefined ? at : { ...at, match: { token, in: 'lines' } }] })
                     }
                     const variables: EnvEntry[] = []
                     const buildArgs = isRecord(body.build) ? body.build.args : undefined
@@ -381,7 +384,7 @@ export const readCompose: Reader = async (files, read) => {
                                 from: unitKey,
                                 kind: host.scheme ? 'env_url' : 'env_host',
                                 name: entry.name,
-                                hint: `compose:${target}`,
+                                hint: composeKey(composeDir, target),
                                 evidence: [at],
                             })
                         }

@@ -401,14 +401,22 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
     let dismissed = 0
     const settled = new Set<string>()
 
+    // A scanned connection whose key is over the cap is left out of the request, with a note.
+    const scannedConnections = sheet.connections.filter((connection) => {
+        if (proposedConnection.shape.key.safeParse(connection.key).success) return true
+        const ends = [connection.source, connection.target].map((unitKey) => display(unitKey, PROBLEM_KEY_MAX))
+        problems.push(`Connection ${ends.join(' -> ')}: its key is over ${proposedConnection.shape.key.maxLength} characters, so it was left out. Raise it in questions instead.`)
+        return false
+    })
+
     // A declared connection's citations are checked against the names of both its ends.
     const connectionEvidence = new Map<string, CodeEvidence[]>()
-    for (const connection of sheet.connections) {
+    for (const connection of scannedConnections) {
         const ends = [byKey.get(connection.source)?.name, byKey.get(connection.target)?.name].filter((name): name is string => name !== undefined)
         connectionEvidence.set(connection.key, await evidenceOf(root, connection.evidence, ends))
     }
 
-    const cutCitations = [sheet.units, sheet.signals, sheet.connections]
+    const cutCitations = [sheet.units, sheet.signals, scannedConnections]
         .flat()
         .reduce((sum, item) => sum + Math.max(0, item.evidence.length - MAX_IMPORT_EVIDENCE), 0)
     if (cutCitations > 0) {
@@ -420,7 +428,7 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
     // The first resolution to add a connection for a pair; later signals resolved into that pair point at it.
     const resolvedPairs = new Map<string, { key: string; signal: string }>()
     let declaredOverCap = 0
-    for (const connection of sheet.connections) {
+    for (const connection of scannedConnections) {
         const sourceId = unitComponent.get(connection.source)
         const targetId = unitComponent.get(connection.target)
         if (sourceId === undefined || targetId === undefined || sourceId === targetId) continue
@@ -600,7 +608,7 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
         problems.push(`${overCapSignals.size} resolved connections were not sent (the limit is ${MAX_IMPORT_CONNECTIONS}); their signals stay open questions.`)
     }
 
-    const declaredLinks = new Map(sheet.connections.map((connection) => [`${connection.source}>${connection.target}`, connection.key]))
+    const declaredLinks = new Map(scannedConnections.map((connection) => [`${connection.source}>${connection.target}`, connection.key]))
     const passed = new Set(input.grouping === 'agent' ? (input.resolutions ?? []).map((resolution) => resolution.signal_key) : [])
     for (const signal of sheet.signals) {
         if (settled.has(signal.key)) continue
@@ -673,7 +681,7 @@ export async function buildProposal(root: string, sheet: FactSheet, input: Propo
             source: unit.source,
             evidence: evidenceFor(unit),
         })),
-        unit_connections: sheet.connections.map((connection) => ({
+        unit_connections: scannedConnections.map((connection) => ({
             key: connection.key,
             source: connection.source,
             target: connection.target,

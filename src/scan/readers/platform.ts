@@ -19,6 +19,7 @@
 
 import path from 'node:path'
 
+import { composeKey } from '../keys.js'
 import { ParseError, parseToml, parseYamlDocuments } from '../parsers.js'
 import type { LineRef, ScanUnit } from '../types.js'
 import type { WalkedFile } from '../walk.js'
@@ -92,7 +93,7 @@ function readProcfile(result: ReaderResult, takes: Record<string, string[]>, rel
         seen.add(process)
         const line: LineRef = { path: rel, start_line: index + 1, end_line: index + 1 }
         if (deployed.has(process)) {
-            result.units.push(unit(`compose:${process}`, process, 'weak', line))
+            result.units.push(unit(composeKey(dir, process), process, 'weak', line))
             return
         }
         const key = `platform:${dir}:${process}`

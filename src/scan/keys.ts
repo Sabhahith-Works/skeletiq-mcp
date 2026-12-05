@@ -28,6 +28,23 @@ export function normalizeName(name: string): string {
     return name.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
 }
 
+/**
+ * The key of a compose service: `compose:<service>` for a compose file in the repo root,
+ * `compose:<folder>:<service>` for one in a folder. Files of one folder share their services' keys.
+ */
+export function composeKey(dir: string, service: string): string {
+    return dir === '.' ? `compose:${service}` : `compose:${dir}:${service}`
+}
+
+/** The folder a compose unit's key names (`.` for the repo root), or null when the key is not `composeKey(…, name)`. */
+export function composeFolder(unit: Pick<ScanUnit, 'key' | 'name'>): string | null {
+    if (unit.key === `compose:${unit.name}`) return '.'
+    const prefix = 'compose:'
+    const suffix = `:${unit.name}`
+    if (!unit.key.startsWith(prefix) || !unit.key.endsWith(suffix) || unit.key.length <= prefix.length + suffix.length) return null
+    return unit.key.slice(prefix.length, unit.key.length - suffix.length)
+}
+
 /** Names a unit declares for the resource it is, when a reader found them. */
 export interface UnitResource {
     topic?: string

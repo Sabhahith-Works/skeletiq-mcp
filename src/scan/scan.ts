@@ -37,7 +37,7 @@ import {
 import { isSpringConfig, readSpringConfig } from './readers/spring.js'
 import { IMAGE_RULES } from './rules/technologies.js'
 import { checkCitation } from './anchor.js'
-import { canonicalKey, normalizeName } from './keys.js'
+import { canonicalKey, composeFolder, composeKey, normalizeName } from './keys.js'
 import {
     IMPORT_SCHEMA_VERSION,
     type ApiSpec,
@@ -145,7 +145,8 @@ async function buildContexts(files: WalkedFile[], read: (rel: string) => Promise
                     if (typeof context !== 'string' || context === '' || /^[a-z][a-z0-9+.-]*:\/\/|^git@/i.test(context)) continue
                     const dir = path.posix.normalize(path.posix.join(path.posix.dirname(file.path), context))
                     if (dir.startsWith('..')) continue
-                    const list = contexts.get(`compose:${name}`) ?? []
+                    const unitKey = composeKey(path.posix.dirname(file.path), name)
+                    const list = contexts.get(unitKey) ?? []
                     list.push(dir)
                     // A `dockerfile` path is relative to the context; its directory is the Dockerfile unit's.
                     const dockerfile = isRecord(build) ? build.dockerfile : undefined
@@ -153,7 +154,7 @@ async function buildContexts(files: WalkedFile[], read: (rel: string) => Promise
                         const dockerDir = path.posix.dirname(path.posix.normalize(path.posix.join(dir, dockerfile)))
                         if (!dockerDir.startsWith('..') && !list.includes(dockerDir)) list.push(dockerDir)
                     }
-                    contexts.set(`compose:${name}`, list)
+                    contexts.set(unitKey, list)
                 }
             }
         } catch (error) {
@@ -210,7 +211,9 @@ function imageBase(unit: ScanUnit): string {
  * 2. A Dockerfile unit left over joins the manifest unit of the deepest directory that holds it.
  * 3. A Dockerfile, manifest or Spring config unit left over joins the compose or Kubernetes unit
  *    with the same name (by `normalizeName`), or else the one whose image is named like it; the
- *    lowest key when there are several.
+ *    lowest key when there are several. When compose files of more than one folder define a service
+ *    of that name, it joins the one whose folder is the deepest that holds the unit's own folder, and
+ *    none when no such folder holds it.
  */
 function mergeUnits(units: ScanUnit[], contexts: Map<string, string[]>): { units: ScanUnit[]; remap: Map<string, string> } {
     const byKey = new Map(units.map((unit) => [unit.key, unit]))
@@ -246,6 +249,8 @@ function mergeUnits(units: ScanUnit[], contexts: Map<string, string[]>): { units
 
     const byName = new Map<string, string>()
     const byImage = new Map<string, string>()
+    // The compose units of each name, by their folder.
+    const composeByName = new Map<string, Map<string, string>>()
     for (const key of sortedKeys) {
         if (!isDeployment(key)) continue
         const unit = byKey.get(key) as ScanUnit
@@ -253,11 +258,23 @@ function mergeUnits(units: ScanUnit[], contexts: Map<string, string[]>): { units
         if (name !== '' && !byName.has(name)) byName.set(name, key)
         const image = imageBase(unit)
         if (image !== '' && !byImage.has(image)) byImage.set(image, key)
+        const folder = composeFolder(unit)
+        if (name === '' || folder === null) continue
+        const folders = composeByName.get(name) ?? new Map<string, string>()
+        if (!folders.has(folder)) folders.set(folder, key)
+        composeByName.set(name, folders)
     }
     for (const key of sortedKeys) {
         if (!(key.startsWith('dockerfile:') || key.startsWith('manifest:') || key.startsWith('spring:')) || remap.has(key)) continue
-        const name = normalizeName((byKey.get(key) as ScanUnit).name)
-        const target = byName.get(name) ?? byImage.get(name)
+        const unit = byKey.get(key) as ScanUnit
+        const name = normalizeName(unit.name)
+        const folders = composeByName.get(name)
+        let target: string | undefined
+        if (folders !== undefined && folders.size > 1) {
+            const own = path.posix.dirname(unit.evidence[0]?.path ?? '.')
+            const nearest = deepestHolder([...folders.keys()], own)
+            target = nearest === null ? undefined : folders.get(nearest)
+        } else target = byName.get(name) ?? byImage.get(name)
         if (target !== undefined) join(target, key)
     }
 

@@ -4,7 +4,9 @@ import path from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { buildProposal } from '../src/scan/proposal.js'
 import { scanRepo } from '../src/scan/scan.js'
+import { importProposalRequest } from '../src/scan/types.js'
 import { canonicalKey } from '../src/scan/keys.js'
 import { imageName } from '../src/scan/readers/reader.js'
 import { readCompose } from '../src/scan/readers/compose.js'
@@ -87,6 +89,7 @@ describe('readCompose', () => {
         await put('sub/compose.yml', 'services:\n  c:\n    image: nginx\n')
         const result = await run()
         expect(result.units.map((u) => u.name).sort()).toEqual(['a', 'b', 'c'])
+        expect(result.units.map((u) => u.key).sort()).toEqual(['compose:a', 'compose:b', 'compose:sub:c'])
     })
 
     it('names a postgres image as a database called PostgreSQL', async () => {
@@ -535,5 +538,148 @@ describe('the kind of a service', () => {
     it('a web server with its pages mounted is a service', async () => {
         await put('docker-compose.yml', 'services:\n  site:\n    image: nginx\n    volumes:\n      - ./dist:/usr/share/nginx/html\n  proxy:\n    image: nginx\n    volumes:\n      - ./nginx.conf:/etc/nginx/nginx.conf\n')
         expect((await run()).units.map((u) => [u.name, u.kind])).toEqual([['site', 'service'], ['proxy', 'gateway']])
+    })
+})
+
+describe('compose files in different folders', () => {
+    const SVC_A = 'services:\n  api:\n    build: .\n    depends_on:\n      - db\n  db:\n    image: postgres:16\n'
+    const SVC_B = 'services:\n  api:\n    image: node:20\n    environment:\n      DB_HOST: db\n  db:\n    image: mysql:8\n'
+    const composeUnits = <T extends { key: string }>(units: T[]): T[] => units.filter((u) => u.key.startsWith('compose:'))
+
+    /** The sheet of a repo that holds only `text`, as a compose file in its root. */
+    async function oneFolder(text: string) {
+        const other = await mkdtemp(path.join(tmpdir(), 'scan-compose-root-'))
+        try {
+            await writeFile(path.join(other, 'docker-compose.yml'), text)
+            return await scanRepo(other)
+        } finally {
+            await rm(other, { recursive: true, force: true })
+        }
+    }
+
+    it('keeps same-named services of two compose folders apart', async () => {
+        await put('svc-a/docker-compose.yml', SVC_A)
+        await put('svc-b/docker-compose.yml', SVC_B)
+        const sheet = await scanRepo(root)
+        const units = composeUnits(sheet.units)
+        expect(units.map((u) => [u.key, u.name])).toEqual([
+            ['compose:svc-a:api', 'api'],
+            ['compose:svc-a:db', 'db'],
+            ['compose:svc-b:api', 'api'],
+            ['compose:svc-b:db', 'db'],
+        ])
+        expect(units.find((u) => u.key === 'compose:svc-a:db')?.technology).toBe('PostgreSQL')
+        expect(units.find((u) => u.key === 'compose:svc-b:db')?.technology).toBe('MySQL')
+        for (const unit of units) {
+            const folder = unit.key.split(':')[1]
+            expect(unit.evidence.map((ref) => ref.path)).toEqual([`${folder}/docker-compose.yml`])
+        }
+        for (const [folder, text] of [['svc-a', SVC_A], ['svc-b', SVC_B]] as const) {
+            const alone = composeUnits((await oneFolder(text)).units)
+            for (const single of alone) {
+                const unit = units.find((u) => u.key === `compose:${folder}:${single.name}`)
+                expect(unit && { state: unit.state, identity: unit.identity, canonical_key: unit.canonical_key }).toEqual({
+                    state: single.state,
+                    identity: single.identity,
+                    canonical_key: single.canonical_key,
+                })
+            }
+        }
+    })
+
+    it('merges a base and an override in one folder', async () => {
+        await put('svc-a/docker-compose.yml', 'services:\n  db:\n    image: postgres:16\n')
+        await put('svc-a/docker-compose.override.yml', 'services:\n  db:\n    environment:\n      - A=1\n')
+        const units = composeUnits((await scanRepo(root)).units)
+        expect(units.map((u) => u.key)).toEqual(['compose:svc-a:db'])
+        expect(units[0]?.evidence.map((ref) => ref.path)).toEqual(['svc-a/docker-compose.override.yml', 'svc-a/docker-compose.yml'])
+    })
+
+    it('keeps root compose keys as they were', async () => {
+        await put('docker-compose.yml', BASIC)
+        const result = await run()
+        expect(result.units.map((u) => u.key)).toContain('compose:db')
+        expect(result.connections.map((c) => c.key)).toContain('compose:api->compose:db')
+        expect(result.signals.map((s) => s.hint)).toContain('compose:cache')
+    })
+
+    it('connects a service to the database of its own folder', async () => {
+        await put('svc-a/docker-compose.yml', SVC_A)
+        await put('svc-b/docker-compose.yml', SVC_B)
+        const result = await run()
+        expect(result.connections.map((c) => [c.source, c.target]).sort()).toEqual([
+            ['compose:svc-a:api', 'compose:svc-a:db'],
+            ['compose:svc-b:api', 'compose:svc-b:db'],
+        ])
+        expect(result.signals.map((s) => [s.from, s.hint])).toEqual([['compose:svc-b:api', 'compose:svc-b:db']])
+    })
+
+    it('joins a manifest to the compose unit of its own folder', async () => {
+        await put('svc-a/docker-compose.yml', 'services:\n  api:\n    image: node:20\n')
+        await put('svc-b/docker-compose.yml', 'services:\n  api:\n    image: node:20\n')
+        await put('svc-b/package.json', '{ "name": "api", "scripts": { "start": "node index.js" } }\n')
+        await put('tools/package.json', '{ "name": "api", "scripts": { "start": "node index.js" } }\n')
+        const sheet = await scanRepo(root)
+        const pathsOf = (key: string) => sheet.units.find((u) => u.key === key)?.evidence.map((ref) => ref.path)
+        expect(pathsOf('compose:svc-b:api')).toContain('svc-b/package.json')
+        expect(pathsOf('compose:svc-a:api')).toEqual(['svc-a/docker-compose.yml'])
+        // No compose folder holds `tools`, so its manifest joins neither service.
+        expect(sheet.units.map((u) => u.key)).toContain('manifest:tools')
+        expect(sheet.units.map((u) => u.key)).not.toContain('manifest:svc-b')
+    })
+
+    it('keys a folder whose name has a space', async () => {
+        await put('my app/compose.yml', 'services:\n  api:\n    image: node:20\n    depends_on:\n      - db\n  db:\n    image: postgres:16\n')
+        const sheet = await scanRepo(root)
+        expect(composeUnits(sheet.units).map((u) => [u.key, u.name, u.state])).toEqual([
+            ['compose:my app:api', 'api', 'declared'],
+            ['compose:my app:db', 'db', 'declared'],
+        ])
+        expect(sheet.connections.map((c) => c.key)).toContain('compose:my app:api->compose:my app:db')
+    })
+
+    it('says so when a folder makes a key too long', async () => {
+        // The compose file's path stays within 512 characters while its key does not; the manifest's key
+        // is over 512 only because its path is too.
+        const deep = ['a'.repeat(163), 'b'.repeat(163), 'c'.repeat(162)].join('/')
+        const service = 'warehouse-database'
+        await put(`${deep}/compose.yml`, `services:\n  ${service}:\n    image: postgres:16\n`)
+        const deepManifest = ['d'.repeat(163), 'e'.repeat(163), 'f'.repeat(178)].join('/')
+        await put(`${deepManifest}/package.json`, '{ "name": "tool", "scripts": { "start": "node index.js" } }\n')
+        const sheet = await scanRepo(root)
+        const composeUnit = `compose:${deep}:${service}`
+        const manifestUnit = `manifest:${deepManifest}`
+        expect(composeUnit.length).toBeGreaterThan(512)
+        expect(manifestUnit.length).toBeGreaterThan(512)
+        // The scan keeps both units; the request names each key as too long instead of dropping it.
+        expect(sheet.units.map((u) => u.key)).toEqual(expect.arrayContaining([composeUnit, manifestUnit]))
+        const built = await buildProposal(root, sheet, { grouping: 'scan_only' })
+        const parsed = importProposalRequest.safeParse(built.request)
+        expect(parsed.success).toBe(false)
+        const flagged = (parsed.error?.issues ?? [])
+            .filter((issue) => issue.path[0] === 'units' && issue.path[2] === 'key')
+            .map((issue) => built.request.units?.[issue.path[1] as number]?.key)
+        expect(flagged.sort()).toEqual([composeUnit, manifestUnit].sort())
+    })
+
+    it('leaves out a connection whose key a deep folder makes too long', async () => {
+        const deep = ['a'.repeat(130), 'b'.repeat(130)].join('/')
+        await put(`${deep}/compose.yml`, 'services:\n  api:\n    image: node:20\n    depends_on:\n      - db\n  db:\n    image: postgres:16\n')
+        await put('docker-compose.yml', 'services:\n  web:\n    image: node:20\n    depends_on:\n      - cache\n  cache:\n    image: redis:7\n')
+        const sheet = await scanRepo(root)
+        const api = `compose:${deep}:api`
+        const db = `compose:${deep}:db`
+        const tooLong = `${api}->${db}`
+        expect(api.length).toBeLessThanOrEqual(512)
+        expect(db.length).toBeLessThanOrEqual(512)
+        expect(tooLong.length).toBeGreaterThan(512)
+        expect(sheet.connections.map((c) => c.key).sort()).toEqual(['compose:web->compose:cache', tooLong].sort())
+
+        const built = await buildProposal(root, sheet, { grouping: 'scan_only' })
+        expect(importProposalRequest.safeParse(built.request).success).toBe(true)
+        expect(built.request.unit_connections?.map((c) => c.key)).toEqual(['compose:web->compose:cache'])
+        expect(built.request.units?.map((u) => u.key)).toEqual(expect.arrayContaining([api, db, 'compose:web', 'compose:cache']))
+        expect(JSON.stringify(built.request)).not.toContain(tooLong)
+        expect(built.problems.some((problem) => problem.startsWith('Connection ') && problem.endsWith(': its key is over 512 characters, so it was left out. Raise it in questions instead.'))).toBe(true)
     })
 })
