@@ -23,11 +23,11 @@ This connector runs on your machine, inside your coding agent, as a stdio proces
 credential: a SkeletIQ personal API token, from the `SKELETIQ_API_KEY` environment variable
 (`src/config.ts`). After it is read, that value appears in exactly one place in the code — the
 `Authorization: Bearer` header in `src/http/client.ts` — and nowhere else. It is not written to
-either of the server's two stderr diagnostics.
+the server's stderr output.
 
 It sends that token to exactly one destination: the SkeletIQ API at `SKELETIQ_API_URL`, which
 defaults to `https://api.skeletiq.com`. There is no other network call in the package, and no
-telemetry.
+telemetry. Every request carries a User-Agent, `skeletiq-mcp/<version>`, with the MCP host's name, and its version, when the host gives them.
 
 It **starts no processes**: there is no `child_process` import anywhere in `src/`. It can write
 **two files**, each only in one case (below). Everything else on disk is a read.
@@ -38,14 +38,13 @@ The walk stays inside the repository root your agent names (`src/scan/walk.ts`).
 the files that declare a system:
 
 - Compose files, Dockerfiles, and Kubernetes manifests.
-- Helm `Chart.yaml` files (templates are not rendered and `values.yaml` is not read).
+- Helm `Chart.yaml` files. Templates are not rendered and the Helm reader does not use `values.yaml`, but every `.yaml` file is opened to test it for Kubernetes or OpenAPI content, so both are opened. Nothing from `values.yaml` is kept, and a template is kept only when the fields the Kubernetes reader uses (kind, name, namespace, images, labels) hold no template marker.
 - Package manifests, eleven kinds: `package.json`, `pyproject.toml`, `requirements*.txt`, `go.mod`,
   `pom.xml`, `build.gradle`, `build.gradle.kts`, `Cargo.toml`, `Gemfile`, `composer.json` and
   `*.csproj`.
 - `Procfile` and `fly.toml`, and Serverless Framework and AWS SAM templates (`serverless.yml`,
   `template.yaml`).
-- Environment templates such as `.env.example` and `.env.example.complete`: only the variable
-  *names* are read.
+- Environment templates such as `.env.example` and `.env.example.complete`: variable names are kept. A value is read in memory only to spot a known provider's hostname; it is never stored or sent, and a match adds only the provider's name.
 - Spring configuration (`application*.yml`, `application*.properties`, `bootstrap*`, outside
   `src/test/`).
 - Terraform `.tf` files. No `terraform` process, state file or `.tfvars` file is used.
@@ -74,16 +73,16 @@ repository root (`src/scan/git.ts`). It is read for the commit, the branch and t
   `.skeletiq/import-ignore` brings it back.
 - Anything `.gitignore` or `.skeletiq/import-ignore` lists.
 
-**Symbolic links.** Inside the repository root, the connector
+**Symbolic links.** Inside the repository root, for the scan, the lockfile and the git files, the connector
 follows no symbolic link: not in the walk, not for `.skeletiq/scan.lock.json` (or its folder), not for `.git` itself or
 the refs below the git folder, and not when it writes. A link is skipped and counted, or, for the
 lockfile, named in the result. The folders that a `gitdir:` pointer file and its `commondir` file
 name are used as written, so a link in those folder paths is followed. Only the git files
 themselves (`HEAD`, `config`) are opened without following a link at the file itself, and a linked
-git file is treated as missing.
+git file is treated as missing. The drift check and the decision request, which read the lines your agent cites (`src/lib/evidence.ts`), do follow a link whose target is inside the repository root, and they do not skip secret-named files.
 
 **Size and time limits.** The scan stops at 20,000 files, 12 directories deep, or 60 seconds, which
-covers reading and parsing. A file over 1 MB is never opened. It counts as a read error, and so
+covers reading and parsing. A file over 1 MB is never opened, apart from git's own files (`HEAD`, `config`, refs, `packed-refs`, and a `gitdir:` or `commondir` pointer), which are read up to 64 MB (`src/scan/limits.ts`). It counts as a read error, and so
 withholds "no longer found" in a drift report, only when the scan relied on it: a reader owns it by
 its name (a Compose file, a Dockerfile, a manifest, a `.tf` file and so on), or the lockfile cites it
 from an earlier send. Any other file over 1 MB (an image, a lockfile, a data file, a YAML or JSON
@@ -103,8 +102,7 @@ text. It also reads `.skeletiq/scan.lock.json` when that file exists.
 The connector can write two files, and nothing else.
 
 1. `propose_import` writes `.skeletiq/scan.lock.json` inside the repo root, and only after a proposal
-   has been sent. It holds paths, line numbers and a SHA-256 of each cited line range, so a later scan
-   can tell which citations have changed. That file stays on your machine; its hashes are not part of
+   has been sent. It holds the paths, line numbers and a SHA-256 of each cited line range, the commit, the ids of the last proposal and its project, and how each connection signal was settled, including the reason your agent gave for a dismissal. Nothing reads the hashes back yet. Read the file before you commit it. That file stays on your machine; its hashes are not part of
    what is sent. You may commit it or ignore it.
 2. `npx -y @skeletiq/mcp install-skill` copies the packaged import skill to
    `.claude/skills/skeletiq-import/SKILL.md` under the current folder, and only when you run that
@@ -150,7 +148,7 @@ Read the dry run before you say to send.
 
 ### What still holds
 
-One network destination, the SkeletIQ API at `SKELETIQ_API_URL`. No telemetry. No processes. A
+One network destination, the SkeletIQ API at `SKELETIQ_API_URL`. No telemetry (each request's User-Agent carries only `skeletiq-mcp/<version>` and the MCP host's name and version). No processes. A
 dry run (the default) sends no proposal, though it may ask the SkeletIQ API which project a title
 names, or what became of the last proposal. A send happens only when `confirm_digest` matches a fresh
 build of the proposal and was printed by the same server process in the last 30 minutes. A proposal

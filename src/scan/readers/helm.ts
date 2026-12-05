@@ -1,7 +1,7 @@
 /**
  * Reads Helm charts: each `Chart.yaml` is one service unit named by the chart, and each of its
  * `dependencies` that names a known image (postgresql, redis, rabbitmq, ...) is a unit of that kind
- * with a connection from the chart. Templates are not rendered and `values.yaml` is not read; the
+ * with a connection from the chart. Templates are not rendered and this reader does not use `values.yaml`; the
  * chart's folder is returned as `renderedBy` so its templates are not counted as unrendered.
  *
  * When the repo also says how it deploys outside its charts (a compose service, or a Kubernetes
