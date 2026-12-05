@@ -119,11 +119,14 @@ const QUESTION_HASH_LENGTH = 16
 const PROBLEM_KEY_MAX = 100
 const PROBLEM_TEXT_MAX = 60
 
-/** `value` as `display` shows it, cut to its last `max` characters after a leading '…', so paths that share a parent keep the part that differs. */
+/** `value` as `display` shows it, cut to its last `max` UTF-16 units (as `display` counts) after a leading '…', never inside a surrogate pair, so paths that share a parent keep the part that differs. */
 function displayTail(value: string, max: number): string {
     const shown = display(value, Number.POSITIVE_INFINITY)
-    const chars = Array.from(shown)
-    return chars.length > max ? `…${chars.slice(-max).join('')}` : shown
+    if (shown.length <= max) return shown
+    let start = shown.length - max
+    const unit = shown.charCodeAt(start)
+    if (unit >= 0xdc00 && unit <= 0xdfff) start += 1
+    return `…${shown.slice(start)}`
 }
 
 /** JSON with object keys sorted, so equal values serialise to equal text. */

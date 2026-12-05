@@ -702,6 +702,27 @@ describe('compose files in different folders', () => {
         expect(new Set(lines).size).toBe(2)
     })
 
+    it("keeps an emoji folder's tail whole and the note within the report's limit", async () => {
+        const folder = `${'e'.repeat(200)}/${'😀'.repeat(60)}z`
+        await put(`${folder}/compose.yml`, `services:\n  ${'x'.repeat(250)}:\n    image: node:20\n    depends_on:\n      - ${'y'.repeat(250)}\n  ${'y'.repeat(250)}:\n    image: postgres:16\n`)
+        const sheet = await scanRepo(root)
+        const built = await buildProposal(root, sheet, { grouping: 'scan_only' })
+        const line = `Connection ${'x'.repeat(60)}… -> ${'y'.repeat(60)}… in …${'😀'.repeat(49)}z: its key is over 512 characters, so it was left out. Raise it in questions instead.`
+        expect(built.problems).toEqual([line])
+        // The report's NOTE_MAX in run.ts.
+        expect(line.length).toBeLessThanOrEqual(360)
+    })
+    it('cleans a folder before cutting it and shows a short one whole', async () => {
+        const short = '#hash/svc'
+        const long = `${'#'.repeat(3)}${'c'.repeat(248)}/sv\tc`
+        await put(`${short}/compose.yml`, `services:\n  ${'x'.repeat(250)}:\n    image: node:20\n    depends_on:\n      - ${'y'.repeat(250)}\n  ${'y'.repeat(250)}:\n    image: postgres:16\n`)
+        await put(`${long}/compose.yml`, 'services:\n  api:\n    image: node:20\n    depends_on:\n      - db\n  db:\n    image: postgres:16\n')
+        const sheet = await scanRepo(root)
+        const built = await buildProposal(root, sheet, { grouping: 'scan_only' })
+        expect(built.problems).toContain(`Connection ${'x'.repeat(60)}… -> ${'y'.repeat(60)}… in \\#hash/svc: its key is over 512 characters, so it was left out. Raise it in questions instead.`)
+        expect(built.problems).toContain(`Connection api -> db in …${long.replace('\t', ' ').slice(-100)}: its key is over 512 characters, so it was left out. Raise it in questions instead.`)
+    })
+
     it('names the services of a root compose connection whose key is too long, with no folder', async () => {
         await put('compose.yml', `services:\n  ${'x'.repeat(250)}:\n    image: node:20\n    depends_on:\n      - ${'y'.repeat(250)}\n  ${'y'.repeat(250)}:\n    image: postgres:16\n`)
         const sheet = await scanRepo(root)
