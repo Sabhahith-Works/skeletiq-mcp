@@ -605,6 +605,12 @@
           "nullable": false,
           "item": null
         },
+        "modules": {
+          "required": false,
+          "kind": "list",
+          "nullable": true,
+          "item": "ComponentModule"
+        },
         "name": {
           "required": true,
           "kind": "scalar",

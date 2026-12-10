@@ -105,6 +105,8 @@ export const ComponentSchema = z.looseObject({
      * Left as a string: a value this package has not seen is still shown.
      */
     lifecycle: z.string().nullish(),
+    /** Areas inside a service that ship with it as one deployable. Only a service carries them. */
+    modules: z.array(z.looseObject({ name: z.string(), responsibility: z.string().nullish() })).nullish(),
     ...importFields,
 })
 export type Component = z.infer<typeof ComponentSchema>
