@@ -24,6 +24,7 @@ import {
     isUnconfirmedRequirement,
     orderRequirementRows,
     overview,
+    moduleLines,
     platformPartLines,
     platformReplacedLines,
     requirementVerdict,
@@ -193,6 +194,7 @@ export function registerGetDesign(server: McpServer, client: SkeletiqClient, res
                             `Type: ${component.type}${component.technology ? ` · ${component.technology}` : ''}`,
                             component.description ?? '',
                             ...platformPartLines(component),
+                            ...moduleLines(component),
                             '',
                             outgoing.length
                                 ? `Calls: ${outgoing.map((c) => `${c.target}${c.protocol ? ` (${c.protocol})` : ''}`).join(', ')}`

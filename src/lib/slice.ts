@@ -402,6 +402,19 @@ export function platformPartLines(component: Component): string[] {
     return lines
 }
 
+/**
+ * The text lines for the modules inside a service: one line each, the name and its responsibility
+ * when it has one. Empty when the component has no modules.
+ */
+export function moduleLines(component: Component): string[] {
+    const modules = component.modules ?? []
+    if (modules.length === 0) return []
+    return [
+        'Modules inside this service (same deployable, not separate components):',
+        ...modules.map((module) => (module.responsibility ? `- ${module.name}: ${module.responsibility}` : `- ${module.name}`)),
+    ]
+}
+
 /** "Connections the platform layer replaced: A → B" lines, at most ten, then a count. Empty when none. */
 export function platformReplacedLines(design: { bypassed_connections?: Connection[] | null }): string[] {
     const bypassed = design.bypassed_connections ?? []

@@ -7,6 +7,12 @@ Notable changes to `@skeletiq/mcp`. The format follows
 npm releases are immutable, so nothing published is ever edited in place — a correction is always a
 new version.
 
+## [Unreleased]
+
+### Added
+
+- `get_design` lists the modules inside a service when you ask for that component, so an agent sees what the service holds without treating each module as its own component.
+
 ## [0.8.0] — 2026-12-05
 
 ### Added

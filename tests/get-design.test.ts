@@ -165,6 +165,35 @@ describe('the component slice', () => {
         expect(text(result)).toMatch(/api, db, cache/)
     })
 
+    it('lists the modules a service holds', async () => {
+        const design = {
+            ...DESIGN,
+            components: [
+                {
+                    ...DESIGN.components[0],
+                    modules: [{ name: 'Billing', responsibility: 'issues invoices' }, { name: 'Auth' }],
+                },
+                ...DESIGN.components.slice(1),
+            ],
+        }
+        await open(designRoutes(design))
+
+        const result = await harness!.call('get_design', { project_id: PROJECT_ID, mode: 'component', component_id: 'api' })
+
+        const lines = text(result).split('\n')
+        expect(lines).toContain('Modules inside this service (same deployable, not separate components):')
+        expect(lines).toContain('- Billing: issues invoices')
+        expect(lines).toContain('- Auth')
+    })
+
+    it('prints no modules line for a component without any', async () => {
+        await open()
+
+        const result = await harness!.call('get_design', { project_id: PROJECT_ID, mode: 'component', component_id: 'api' })
+
+        expect(text(result)).not.toMatch(/Modules inside this service/)
+    })
+
     it('refuses without a component_id rather than guessing one', async () => {
         await open()
 
