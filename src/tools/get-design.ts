@@ -403,7 +403,7 @@ export function registerGetDesign(server: McpServer, client: SkeletiqClient, res
                                     `${step.order}. ${step.name} (${step.component_id}) — ${step.reason}` +
                                     (after.length ? ` [after: ${after.join(', ')}]` : '') +
                                     (later.length
-                                        ? ` [later: ${later.join(', ')} — comes after this step; stub it until then]`
+                                        ? ` [later: ${later.join(', ')} — comes after this step]`
                                         : '') +
                                     (blocked.size
                                         ? ` [cycle: it calls ${[...blocked].join(', ')}, built later — stub or defer that edge]`

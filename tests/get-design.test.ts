@@ -1995,7 +1995,8 @@ describe('the build order', () => {
 
         const result = await harness!.call('get_design', { project_id: PROJECT_ID, mode: 'build_order' })
 
-        expect(text(result)).toMatch(/2\. .* \(app\) .*\[after: db\] \[later: plat-secrets — comes after this step; stub it until then\]/)
+        expect(text(result)).toMatch(/2\. .* \(app\) .*\[after: db\] \[later: plat-secrets — comes after this step\]/)
+        expect(text(result)).not.toMatch(/stub it until then/)
         expect(text(result)).not.toMatch(/\[after: db, plat-secrets\]/)
     })
 
