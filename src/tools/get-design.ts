@@ -381,6 +381,7 @@ export function registerGetDesign(server: McpServer, client: SkeletiqClient, res
                         const body = await client.request<unknown>(`/architectures/${resolved.architectureId}/build-order`)
                         const buildOrder = BuildOrderSchema.parse(body)
                         const facts = factsFromRelease(resolved, buildOrder.release)
+                        const orderOf = new Map(buildOrder.steps.map((s) => [s.component_id, s.order]))
                         return ok({ ...base, ...facts, data: { steps: buildOrder.steps } }, [
                             'Build in this order. It follows the dependency graph — an arrow means the',
                             'source calls the target, so the target is built first — and falls back to what',
@@ -388,12 +389,22 @@ export function registerGetDesign(server: McpServer, client: SkeletiqClient, res
                             ...buildOrder.steps.map((step) => {
                                 // `depends_on` holds every dependency, including any the order could
                                 // not honour. Rendering all of them as "after" would tell an agent to
-                                // wait for something built later, so the two are said separately.
+                                // wait for something built later, so they are split by position in the
+                                // order: `blocked_by` (cycle edges), `later` (placed after this step
+                                // for another reason) and `after` (everything else, including ids
+                                // with no step in the list).
                                 const blocked = new Set(step.blocked_by ?? [])
-                                const after = (step.depends_on ?? []).filter((id) => !blocked.has(id))
+                                const dependsOn = step.depends_on ?? []
+                                const later = dependsOn.filter(
+                                    (id) => !blocked.has(id) && (orderOf.get(id) ?? -Infinity) > step.order,
+                                )
+                                const after = dependsOn.filter((id) => !blocked.has(id) && !later.includes(id))
                                 return (
                                     `${step.order}. ${step.name} (${step.component_id}) — ${step.reason}` +
                                     (after.length ? ` [after: ${after.join(', ')}]` : '') +
+                                    (later.length
+                                        ? ` [later: ${later.join(', ')} — comes after this step; stub it until then]`
+                                        : '') +
                                     (blocked.size
                                         ? ` [cycle: it calls ${[...blocked].join(', ')}, built later — stub or defer that edge]`
                                         : '')

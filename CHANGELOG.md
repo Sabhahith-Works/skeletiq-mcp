@@ -7,6 +7,12 @@ Notable changes to `@skeletiq/mcp`. The format follows
 npm releases are immutable, so nothing published is ever edited in place — a correction is always a
 new version.
 
+## [Unreleased]
+
+### Fixed
+
+- `get_design` in `build_order` mode no longer lists a dependency that comes later in the order under `[after: …]`. It is listed as `[later: …]`, so an agent is never told to wait for a part that is built after it.
+
 ## [0.8.0] — 2026-12-05
 
 ### Added
