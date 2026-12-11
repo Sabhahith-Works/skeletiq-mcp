@@ -13,6 +13,10 @@ new version.
 
 - `get_design` lists the modules inside a service when you ask for that component, so an agent sees what the service holds without treating each module as its own component.
 
+### Fixed
+
+- `get_design` in `build_order` mode no longer lists a dependency that comes later in the order under `[after: …]`. It is listed as `[later: …]`, so an agent is never told to wait for a part that is built after it.
+
 ## [0.8.0] — 2026-12-05
 
 ### Added

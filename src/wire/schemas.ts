@@ -360,7 +360,7 @@ export const BuildStepSchema = z.looseObject({
     technology: z.string().nullable().optional(),
     reason: z.string(),
     depends_on: z.array(z.string()).optional(),
-    /** The `depends_on` entries built *after* this step — non-empty only where the design cycles. */
+    /** The `depends_on` entries a cycle cut: built *after* this step. A part placed later for another reason is not listed here. */
     blocked_by: z.array(z.string()).optional(),
 })
 

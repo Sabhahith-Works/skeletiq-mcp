@@ -2004,6 +2004,51 @@ describe('the build order', () => {
         expect(text(result)).toMatch(/cycle: it calls psp, built later/)
         expect(text(result)).toMatch(/\[after: payments\]/)
     })
+
+    it('lists a dependency placed later as later, not after', async () => {
+        await open([
+            {
+                match: `GET /api/v1/architectures/${ARCH_V2}/build-order`,
+                body: {
+                    architecture_id: ARCH_V2,
+                    version: 2,
+                    steps: [
+                        { order: 1, component_id: 'db', name: 'Database', type: 'database', reason: 'State first.', depends_on: [] },
+                        { order: 2, component_id: 'app', name: 'App', type: 'service', reason: 'Needs its stores.', depends_on: ['db', 'plat-secrets'], blocked_by: [] },
+                        { order: 3, component_id: 'plat-secrets', name: 'Secrets', type: 'platform', reason: 'Platform part.', depends_on: [] },
+                    ],
+                    release: RELEASE_FACTS,
+                },
+            },
+        ])
+
+        const result = await harness!.call('get_design', { project_id: PROJECT_ID, mode: 'build_order' })
+
+        expect(text(result)).toMatch(/2\. .* \(app\) .*\[after: db\] \[later: plat-secrets — comes after this step\]/)
+        expect(text(result)).not.toMatch(/stub it until then/)
+        expect(text(result)).not.toMatch(/\[after: db, plat-secrets\]/)
+    })
+
+    it('keeps an id missing from the steps under after', async () => {
+        await open([
+            {
+                match: `GET /api/v1/architectures/${ARCH_V2}/build-order`,
+                body: {
+                    architecture_id: ARCH_V2,
+                    version: 2,
+                    steps: [
+                        { order: 1, component_id: 'app', name: 'App', type: 'service', reason: 'Business logic.', depends_on: ['ext'] },
+                    ],
+                    release: RELEASE_FACTS,
+                },
+            },
+        ])
+
+        const result = await harness!.call('get_design', { project_id: PROJECT_ID, mode: 'build_order' })
+
+        expect(text(result)).toMatch(/\[after: ext\]/)
+        expect(text(result)).not.toMatch(/\[later:/)
+    })
 })
 
 describe('fitness tests', () => {
